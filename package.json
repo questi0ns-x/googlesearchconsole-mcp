@@ -1,0 +1,46 @@
+{
+  "name": "googlesearchconsole-mcp",
+  "version": "0.1.0",
+  "description": "Open-source MCP server that gives any AI client full access to Google Search Console.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "googlesearchconsole-mcp": "dist/cli.js",
+    "gsc-mcp": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "dev": "tsx src/cli.ts"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/questi0ns-x/googlesearchconsole-mcp.git"
+  },
+  "keywords": [
+    "mcp",
+    "google-search-console",
+    "seo",
+    "model-context-protocol"
+  ],
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "google-auth-library": "^11.4.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  }
+}
