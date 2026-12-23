@@ -7,6 +7,7 @@ import { fail } from './format.js';
 import { GUIDES, promptText } from './guides/index.js';
 import { aiTools } from './tools/ai.js';
 import { analyticsTools } from './tools/analytics.js';
+import { chartTools } from './tools/chart.js';
 import { checkTools } from './tools/checks.js';
 import { guideTools } from './tools/guides.js';
 import { notesTools } from './tools/notes.js';
@@ -39,7 +40,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 /** Tool groups other than the system tools. Each task appends its group here. */
-export const featureTools: ToolDef[] = [...sitesTools, ...analyticsTools, ...compareTools, ...insightsTools, ...aiTools, ...dropTools, ...inspectionTools, ...sitemapsTools, ...sitemapUrlsTools, ...watchTools, ...checkTools, ...notesTools, ...guideTools];
+export const featureTools: ToolDef[] = [...sitesTools, ...analyticsTools, ...compareTools, ...chartTools, ...insightsTools, ...aiTools, ...dropTools, ...inspectionTools, ...sitemapsTools, ...sitemapUrlsTools, ...watchTools, ...checkTools, ...notesTools, ...guideTools];
 
 /** Every tool the server knows about, before tier filtering. */
 export const allTools: ToolDef[] = [...systemTools(() => []), ...featureTools];
