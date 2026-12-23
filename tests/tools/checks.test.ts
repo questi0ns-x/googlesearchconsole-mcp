@@ -152,7 +152,7 @@ describe('check_page', () => {
   });
   it('flags a canonical that points elsewhere, redirects and error statuses', async () => {
     const canon = await run('check_page', { url: 'https://example.com/a' }, { routes: [route('GET', 'https://example.com/a', html(page('<link rel="canonical" href="https://example.com/b">')))] });
-    expect(canon.res.text).toMatch(/Indexable: no/);
+    expect(canon.res.text).toMatch(/Indexable: probably not/);
     expect(canon.res.text).toMatch(/canonical points to another URL/i);
     const moved = await run('check_page', { url: 'https://example.com/old' }, { routes: [route('GET', 'https://example.com/old', redirect('https://example.com/a')), route('GET', 'https://example.com/a', html(page('<title>A</title>')))] });
     expect(moved.res.text).toMatch(/redirects to https:\/\/example\.com\/a/);

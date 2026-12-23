@@ -1,11 +1,11 @@
 import { z } from 'zod';
-import { provisionalNote } from '../analysis/comparable.js';
+import { provisionalNote, provisionalStart } from '../analysis/comparable.js';
 import { fetchPeriodRows } from '../analysis/compare.js';
 import { daysIn, label } from '../analysis/periods.js';
 import { autoGranularity, barChart, buildSeries, formatMetric, metricValue, pointLabel, type Granularity, type Metric, type Point } from '../analysis/series.js';
 import { ok } from '../format.js';
 import { resolveSite } from '../google/siteurl.js';
-import { analyticsShape, resolveDateRange } from './analytics.js';
+import { addDays, analyticsShape, resolveDateRange } from './analytics.js';
 import { baseFromArgs } from './compare.js';
 import { defineTool, type ToolDef } from './types.js';
 
@@ -32,12 +32,18 @@ export const chartTools: ToolDef[] = [
     },
     handler: async (args, ctx) => {
       const site = await resolveSite(args.site, ctx);
-      const period = resolveDateRange(args, ctx.now());
+      const requested = resolveDateRange(args, ctx.now());
       const base = baseFromArgs(args, site, ctx, ['date']);
       const metric: Metric = args.metric;
-      const granularity: Granularity = args.granularity === 'auto' ? autoGranularity(daysIn(period)) : args.granularity;
+      const granularity: Granularity = args.granularity === 'auto' ? autoGranularity(daysIn(requested)) : args.granularity;
 
-      const result = await fetchPeriodRows(ctx, base, period);
+      const result = await fetchPeriodRows(ctx, base, requested);
+      // Google leaves out days it has not published yet, exactly as it leaves out days with nothing.
+      // At the recent end of the range that means "not known", so those days are not drawn as zero.
+      const lastWithData = result.rows.reduce((max, r) => ((r.keys[0] ?? '') > max ? r.keys[0]! : max), '');
+      const settledEnd = addDays(provisionalStart(ctx.now()), -2);
+      const knownEnd = lastWithData > settledEnd ? lastWithData : settledEnd;
+      const period = lastWithData && knownEnd < requested.endDate && knownEnd >= requested.startDate ? { ...requested, endDate: knownEnd } : requested;
       const series = buildSeries(result.rows, period, granularity);
       const header = `${site} · ${args.type} · ${NAMES[metric]} by ${UNIT[granularity]}\n${label(period)}`;
       const data = { site, period, metric, granularity, series, chart: { type: metric === 'clicks' || metric === 'impressions' ? 'bar' : 'line', x: 'start', y: metric } };
@@ -81,6 +87,7 @@ export const chartTools: ToolDef[] = [
       if (metric === 'ctr' || metric === 'position') {
         if (series.some((p) => metricValue(p, metric) === null)) notes.push(`"–" marks a ${UNIT[granularity]} with no impressions, where there is no ${NAMES[metric]} to report.`);
       }
+      if (period.endDate < requested.endDate) notes.push(`Google returned no data yet from ${addDays(period.endDate, 1)} to ${requested.endDate}; those days are left out of the chart and the average.`);
       const provisional = provisionalNote(period, base.dataState ?? 'all', ctx.now());
       if (provisional) notes.push(provisional);
       if (result.truncated) notes.push('Google returned the maximum number of rows; the series may be incomplete.');

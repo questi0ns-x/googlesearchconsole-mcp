@@ -109,6 +109,7 @@ export const sitesTools: ToolDef[] = [
     description:
       'Adds a property to the signed-in account\'s Search Console. The property stays unverified, with no data, until ownership is verified (DNS record, HTML file or tag) in Search Console. Supports dry_run.',
     tier: 'destructive',
+    account: true,
     input: {
       site_url: z.string().min(1).describe('Property to add: "https://example.com/" for a URL-prefix property or "sc-domain:example.com" for a domain property.'),
       dry_run: z.boolean().default(false).describe('Show the request without sending it.'),

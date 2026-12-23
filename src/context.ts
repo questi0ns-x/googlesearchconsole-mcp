@@ -2,7 +2,7 @@ import path from 'node:path';
 import type { Config } from './config.js';
 import { createAuth, type AuthProvider } from './google/auth.js';
 import { GscClient } from './google/client.js';
-import { nodeNet, type Net } from './net/net.js';
+import { nodeNet, pinnedFetch, type Net, type SiteFetch } from './net/net.js';
 import { Store } from './store.js';
 
 /** Everything a tool may touch. Tools never read process.env themselves. */
@@ -13,8 +13,10 @@ export interface Ctx {
   client: GscClient;
   /** Sign-in and API client of another stored Google account (profile). The same objects on every call. */
   accounts: (profile: string) => { auth: AuthProvider; client: GscClient };
-  /** For non-Google requests (sitemaps, site checks). */
+  /** For fixed services (PageSpeed, autocomplete, DataForSEO). */
   fetch: typeof fetch;
+  /** For hosts the model chose. Only safeFetch should call it. */
+  siteFetch: SiteFetch;
   /** DNS and TLS, for site checks and for refusing private hosts. */
   net: Net;
   now: () => Date;
@@ -56,6 +58,7 @@ export function createCtx(config: Config, deps: CtxDeps = {}): Ctx {
     client: new GscClient({ auth, fetch: doFetch, sleep: deps.sleep }),
     accounts,
     fetch: doFetch,
+    siteFetch: deps.fetch ? (url, init) => deps.fetch!(url, { ...init, redirect: 'manual' }) : pinnedFetch,
     net: deps.net ?? nodeNet,
     now: deps.now ?? (() => new Date()),
   };

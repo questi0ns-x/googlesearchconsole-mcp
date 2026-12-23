@@ -71,8 +71,12 @@ function toError(status: number, text: string): GscError {
         'Run list_sites to see the exact property identifiers this account can use.',
       );
     case 429:
+      // Google uses 429 for several limits. Only its own message tells the daily one apart.
+      if (message && /per day|daily/i.test(message)) {
+        return new GscError('QUOTA_EXCEEDED', `Google says a daily quota is used up: ${message}`, 'Daily quotas reset at midnight Pacific Time.');
+      }
       return new GscError(
-        'QUOTA_EXCEEDED',
+        'RATE_LIMITED',
         `Google is rate limiting this property: ${message ?? 'too many requests'}`,
         'Wait about 15 minutes before retrying, and narrow the date range or drop the page/query grouping.',
       );

@@ -4,6 +4,7 @@ export type GscErrorCode =
   | 'SITE_NOT_FOUND'
   | 'INVALID_ARGUMENT'
   | 'QUOTA_EXCEEDED'
+  | 'RATE_LIMITED'
   | 'WRITE_DISABLED'
   | 'UPSTREAM';
 

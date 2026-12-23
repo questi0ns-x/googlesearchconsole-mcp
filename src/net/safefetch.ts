@@ -44,22 +44,33 @@ export function isPrivateAddress(ip: string): boolean {
   if (net.isIPv4(ip)) return v4Private(ip);
   if (!net.isIPv6(ip)) return true; // not an address at all: never treat as public
   const g = v6Groups(ip);
-  const embedded = () => `${g[6]! >> 8}.${g[6]! & 255}.${g[7]! >> 8}.${g[7]! & 255}`;
+  const v4At = (i: number) => `${g[i]! >> 8}.${g[i]! & 255}.${g[i + 1]! >> 8}.${g[i + 1]! & 255}`;
+  const embedded = () => v4At(6);
   if (g.slice(0, 5).every((x) => x === 0) && (g[5] === 0xffff || g[5] === 0)) {
     // ::ffff:a.b.c.d (mapped) and ::a.b.c.d, which also covers :: and ::1
     return v4Private(embedded());
   }
+  if (g.slice(0, 4).every((x) => x === 0) && g[4] === 0xffff && g[5] === 0) return v4Private(embedded()); // ::ffff:0:a.b.c.d (translated)
+  if (g[0] === 0x2002) return v4Private(v4At(1)); // 6to4
   if (g[0] === 0x64 && g[1] === 0xff9b) return v4Private(embedded()); // NAT64
   const top = g[0]!;
-  return (top & 0xfe00) === 0xfc00 || (top & 0xffc0) === 0xfe80 || (top & 0xff00) === 0xff00;
+  return (top & 0xfe00) === 0xfc00 || (top & 0xffc0) === 0xfe80 || (top & 0xffc0) === 0xfec0 || (top & 0xff00) === 0xff00;
+}
+
+/** Names that only exist inside a machine or a private network. */
+export function isInternalName(host: string): boolean {
+  const name = host.replace(/\.$/, '');
+  return name === 'localhost' || /\.(localhost|local|internal|lan|intranet|corp|home|home\.arpa)$/.test(name);
 }
 
 /**
  * Refuses hosts that are, or resolve to, non-public addresses, so a model
- * cannot use this server to reach the operator's internal network.
+ * cannot use this server to reach the operator's internal network. Returns
+ * the addresses that were checked: connect to those, not to the name, which
+ * could resolve differently a moment later.
  */
-export async function assertPublicHost(ctx: Ctx, hostname: string): Promise<void> {
-  if (ctx.config.allowPrivateHosts) return;
+export async function assertPublicHost(ctx: Ctx, hostname: string): Promise<string[] | undefined> {
+  if (ctx.config.allowPrivateHosts) return undefined;
   const host = hostname.replace(/^\[|\]$/g, '').toLowerCase();
   const refuse = (why: string) =>
     new GscError(
@@ -67,10 +78,10 @@ export async function assertPublicHost(ctx: Ctx, hostname: string): Promise<void
       `${host} ${why}, and this server does not contact private or internal addresses.`,
       'Use a public host name. The operator can allow internal hosts with GSC_ALLOW_PRIVATE_HOSTS=1.',
     );
-  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) throw refuse('is an internal name');
+  if (isInternalName(host)) throw refuse('is an internal name');
   if (net.isIP(host)) {
     if (isPrivateAddress(host)) throw refuse('is a private address');
-    return;
+    return [host];
   }
   let addresses: string[];
   try {
@@ -80,6 +91,7 @@ export async function assertPublicHost(ctx: Ctx, hostname: string): Promise<void
   }
   if (addresses.length === 0) throw new GscError('INVALID_ARGUMENT', `${host} does not resolve: no DNS address was found for it.`, 'Check the host name.');
   if (addresses.some(isPrivateAddress)) throw refuse('resolves to a private address');
+  return addresses;
 }
 
 /** Parses a URL the model supplied, accepting only http and https. */
@@ -154,17 +166,16 @@ export async function safeFetch(ctx: Ctx, input: string, opts: SafeFetchOptions 
   const seen = new Set<string>();
   let url = httpUrl(input);
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    await assertPublicHost(ctx, url.hostname);
+    const addresses = await assertPublicHost(ctx, url.hostname);
     if (seen.has(url.href)) throw new GscError('UPSTREAM', `${input} is stuck in a redirect loop at ${url.href}.`);
     seen.add(url.href);
     let res: Response;
     try {
-      res = await ctx.fetch(url.href, {
+      res = await ctx.siteFetch(url.href, {
         method: opts.method ?? 'GET',
-        redirect: 'manual',
         headers: { 'user-agent': USER_AGENT, accept: '*/*', ...opts.headers },
         signal: AbortSignal.timeout(TIMEOUT_MS),
-      });
+      }, addresses);
     } catch (err) {
       const reason = err instanceof Error ? (err.name === 'TimeoutError' ? `no answer within ${TIMEOUT_MS / 1000} seconds` : err.message) : String(err);
       throw new GscError('UPSTREAM', `Could not fetch ${url.href}: ${reason}.`);
@@ -176,7 +187,14 @@ export async function safeFetch(ctx: Ctx, input: string, opts: SafeFetchOptions 
       url = httpUrl(new URL(location, url).href);
       continue;
     }
-    const { bytes, truncated } = await readCapped(res, opts.maxBytes ?? DEFAULT_MAX_BYTES);
+    let read: Awaited<ReturnType<typeof readCapped>>;
+    try {
+      read = await readCapped(res, opts.maxBytes ?? DEFAULT_MAX_BYTES);
+    } catch (err) {
+      const timedOut = err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
+      throw new GscError('UPSTREAM', `Could not read ${url.href}: ${timedOut ? `it did not finish within ${TIMEOUT_MS / 1000} seconds` : err instanceof Error ? err.message : String(err)}.`);
+    }
+    const { bytes, truncated } = read;
     return {
       status: res.status,
       headers: Object.fromEntries(res.headers.entries()),

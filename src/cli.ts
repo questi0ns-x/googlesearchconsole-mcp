@@ -118,7 +118,7 @@ async function main(): Promise<number> {
       const site = await resolveSite(values.site!, ctx);
       if (values.refresh || !isWatching(ctx, site)) {
         const started = await startWatch(ctx, site);
-        err(`Watch list: ${started.total} URLs (${started.added} added, ${started.removed} removed).`);
+        err(`Watch list: ${started.total} URLs (${started.added} added, ${started.removed} removed${started.kept ? `, ${started.kept} kept because a sitemap could not be read` : ''}).`);
       }
       // No chat client is waiting here, so the budget is the only bound.
       const result = await runWatch(ctx, site, { budget, maxSeconds: 6 * 60 * 60 });

@@ -1,9 +1,10 @@
+import { isIP } from 'node:net';
 import { z } from 'zod';
 import { extractHead } from '../checks/html.js';
 import { matchRobots, parseRobots } from '../checks/robots.js';
 import { GscError } from '../errors.js';
 import { ok, table } from '../format.js';
-import { assertPublicHost, httpUrl, safeFetch, USER_AGENT, type SafeResponse } from '../net/safefetch.js';
+import { assertPublicHost, httpUrl, isInternalName, isPrivateAddress, safeFetch, USER_AGENT, type SafeResponse } from '../net/safefetch.js';
 import { defineTool, type ToolDef } from './types.js';
 
 const DAY_MS = 86_400_000;
@@ -35,7 +36,7 @@ function dnsValue(type: string, record: unknown): string {
     return text.length > 140 ? `${text.slice(0, 140)}…` : text;
   }
   if (type === 'CAA') {
-    const { critical, ...rest } = record as Record<string, unknown>;
+    const { critical, type: _recordType, ...rest } = record as Record<string, unknown>;
     return Object.entries(rest)
       .map(([k, v]) => `${Number(critical ?? 0)} ${k} "${String(v)}"`)
       .join(' ');
@@ -59,7 +60,7 @@ function variantsOf(url: URL): string[] {
 
 function covers(names: string[], host: string): boolean {
   return names.some((n) => {
-    const name = n.toLowerCase();
+    const name = n.toLowerCase().replace(/^ip address:/, '');
     if (name === host) return true;
     return name.startsWith('*.') && host.split('.').slice(1).join('.') === name.slice(2) && host.split('.').length === name.split('.').length;
   });
@@ -95,6 +96,8 @@ const FIELD: Array<{ key: string; label: string; show: (p: number) => string; co
 ];
 
 interface FieldData {
+  /** Google put the whole origin's figures here because the page alone has too little traffic. */
+  origin_fallback?: boolean;
   metrics?: Record<string, { percentile?: number; category?: string }>;
 }
 interface Psi {
@@ -102,7 +105,7 @@ interface Psi {
   originLoadingExperience?: FieldData;
   lighthouseResult?: {
     categories?: { performance?: { score?: number | null } };
-    audits?: Record<string, { title?: string; score?: number | null; displayValue?: string; details?: { overallSavingsMs?: number } }>;
+    audits?: Record<string, { title?: string; score?: number | null; displayValue?: string; details?: { overallSavingsMs?: number }; metricSavings?: Record<string, number> }>;
   };
   error?: { message?: string };
 }
@@ -119,14 +122,25 @@ export const checkTools: ToolDef[] = [
     input: { host: z.string().min(1).describe('Host name such as "example.com". A full URL is accepted; only its host is used.') },
     handler: async (args, ctx) => {
       const host = hostOf(args.host);
+      if (isIP(host.replace(/^\[|\]$/g, ''))) throw new GscError('INVALID_ARGUMENT', `${host} is an address, not a host name, so it has no DNS records to list.`, 'Pass a host such as "example.com".');
+      const guard = !ctx.config.allowPrivateHosts;
+      if (guard && isInternalName(host)) {
+        throw new GscError('INVALID_ARGUMENT', `${host} is an internal name, and this server does not look up private or internal hosts.`, 'Use a public host name. The operator can allow internal hosts with GSC_ALLOW_PRIVATE_HOSTS=1.');
+      }
+      const failed = new Set<string>();
+      let withheld = 0;
       const records: Record<string, string[]> = {};
       const failures: string[] = [];
       await Promise.all(
         DNS_TYPES.map(async (type) => {
           try {
-            records[type] = (await ctx.net.resolve(host, type)).map((r) => dnsValue(type, r));
+            const values = (await ctx.net.resolve(host, type)).map((r) => dnsValue(type, r));
+            const shown = guard && (type === 'A' || type === 'AAAA') ? values.filter((v) => !isPrivateAddress(v)) : values;
+            withheld += values.length - shown.length;
+            records[type] = shown;
           } catch (err) {
             records[type] = [];
+            failed.add(type);
             failures.push(`${type}: lookup failed (${(err as NodeJS.ErrnoException).code ?? (err instanceof Error ? err.message : String(err))})`);
           }
         }),
@@ -139,11 +153,15 @@ export const checkTools: ToolDef[] = [
         if (type === 'TXT') for (const v of values) lines.push(`TXT: ${v}`);
         else lines.push(`${type}: ${values.join(', ')}`);
       }
-      const resolves = (records.A?.length ?? 0) + (records.AAAA?.length ?? 0) + (records.CNAME?.length ?? 0) > 0;
-      const verified = (records.TXT ?? []).some((t) => t.startsWith('google-site-verification='));
+      const found = (records.A?.length ?? 0) + (records.AAAA?.length ?? 0) + (records.CNAME?.length ?? 0) + withheld > 0;
+      // A lookup that failed says nothing about whether the record exists.
+      const resolves = found ? true : failed.has('A') || failed.has('AAAA') || failed.has('CNAME') ? null : false;
+      const verified = (records.TXT ?? []).some((t) => t.startsWith('google-site-verification=')) ? true : failed.has('TXT') ? null : false;
       lines.push('');
-      if (!resolves) lines.push(`${host} has no A or AAAA record (and no CNAME): browsers and Googlebot cannot reach it.`);
-      lines.push(`Google site verification record: ${verified ? 'present' : 'not found (only needed when a domain property is verified by DNS)'}`);
+      if (withheld > 0) lines.push(`${withheld} A or AAAA ${withheld === 1 ? 'record points' : 'records point'} to a private address, which visitors and Googlebot cannot reach. The value is not shown.`);
+      if (resolves === null) lines.push(`Whether ${host} resolves could not be determined, because a lookup failed (see below). Try again.`);
+      if (resolves === false) lines.push(`${host} has no A or AAAA record (and no CNAME): browsers and Googlebot cannot reach it.`);
+      lines.push(`Google site verification record: ${verified === null ? 'could not be determined (the TXT lookup failed)' : verified ? 'present' : 'not found (only needed when a domain property is verified by DNS)'}`);
       if (failures.length > 0) lines.push(...failures.map((f) => `- ${f}`));
       return ok(lines.join('\n'), { host, records, resolves, googleSiteVerification: verified });
     },
@@ -174,7 +192,9 @@ export const checkTools: ToolDef[] = [
       if (main.url.startsWith('http://')) findings.push('The final URL is plain http, not https.');
 
       let variantRows: Array<{ variant: string; final: string | null; redirects: number | null; status: number | null; error?: string }> = [];
-      if (args.variants) {
+      if (args.variants && start.port !== '') {
+        lines.push('', 'The www and http/https variants were not tested, because the URL uses a non-standard port.');
+      } else if (args.variants) {
         const list = variantsOf(start);
         variantRows = await Promise.all(
           list.map(async (variant) => {
@@ -266,10 +286,10 @@ export const checkTools: ToolDef[] = [
     },
     handler: async (args, ctx) => {
       const host = hostOf(args.host);
-      await assertPublicHost(ctx, host);
+      const addresses = await assertPublicHost(ctx, host);
       let info;
       try {
-        info = await ctx.net.tls(host, args.port);
+        info = await ctx.net.tls(host, args.port, addresses?.[0]);
       } catch (err) {
         return ok(`Could not connect to ${host}:${args.port} with TLS: ${err instanceof Error ? err.message : String(err)}. The site may not serve HTTPS on that port.`, { host, port: args.port, connected: false });
       }
@@ -278,12 +298,13 @@ export const checkTools: ToolDef[] = [
       const expired = msLeft !== null && msLeft < 0;
       // Whole days, counted towards zero on both sides of the expiry date.
       const daysLeft = msLeft === null ? null : Math.trunc(msLeft / DAY_MS);
-      const covered = covers([...(info.subject ? [info.subject] : []), ...info.altNames], host);
+      const span = msLeft === null ? '' : Math.abs(msLeft) >= DAY_MS ? plural(Math.abs(daysLeft!), 'day', 'days') : plural(Math.floor(Math.abs(msLeft) / 3_600_000), 'hour', 'hours');
+      const covered = covers(info.altNames.length > 0 ? info.altNames : info.subject ? [info.subject] : [], host.replace(/^\[|\]$/g, ''));
       const problems: string[] = [];
       if (!info.authorized) problems.push(`The certificate is not trusted: ${info.authorizationError}. Browsers show a warning and Googlebot may not fetch the site over https.`);
       if (!covered) problems.push(`The certificate does not cover ${host} (it covers: ${info.altNames.join(', ') || info.subject || 'no names'}).`);
-      if (expired) problems.push(`The certificate expired ${-daysLeft!} days ago (${info.validTo!.slice(0, 10)}).`);
-      else if (daysLeft !== null && daysLeft < 21) problems.push(`The certificate expires in ${daysLeft} days (${info.validTo!.slice(0, 10)}): renew it now.`);
+      if (expired) problems.push(`The certificate expired ${span} ago (${info.validTo!.slice(0, 10)}).`);
+      else if (daysLeft !== null && daysLeft < 21) problems.push(`The certificate expires in ${span} (${info.validTo!.slice(0, 10)}): renew it now.`);
       if (info.protocol === 'TLSv1' || info.protocol === 'TLSv1.1') problems.push(`The connection used ${info.protocol}, which browsers no longer accept.`);
 
       const lines = [
@@ -291,7 +312,7 @@ export const checkTools: ToolDef[] = [
         problems.length === 0 ? 'The certificate is valid and trusted.' : 'The certificate has problems.',
         `Issued to: ${info.subject ?? '–'} · Issued by: ${info.issuer ?? '–'}`,
         `Covers: ${info.altNames.join(', ') || '–'}`,
-        `Valid from ${info.validFrom?.slice(0, 10) ?? '–'} to ${info.validTo?.slice(0, 10) ?? '–'}${daysLeft !== null && !expired ? ` (${daysLeft} days left)` : ''}`,
+        `Valid from ${info.validFrom?.slice(0, 10) ?? '–'} to ${info.validTo?.slice(0, 10) ?? '–'}${daysLeft !== null && !expired ? ` (${span} left)` : ''}`,
         `Protocol: ${info.protocol ?? '–'}`,
         ...(problems.length ? ['', ...problems.map((p) => `- ${p}`)] : []),
       ];
@@ -313,7 +334,9 @@ export const checkTools: ToolDef[] = [
       const start = httpUrl(args.url);
       const res: SafeResponse = await safeFetch(ctx, start.href, { maxBytes: 2 * 1024 * 1024, headers: { 'user-agent': args.user_agent ?? USER_AGENT, accept: 'text/html,application/xhtml+xml' } });
       const redirected = res.chain.length > 1;
-      const contentType = res.headers['content-type'] ?? 'not sent';
+      const sentType = res.headers['content-type'];
+      const contentType = sentType ?? 'not sent';
+      const isHtml = sentType ? /html/i.test(sentType) : /^\s*(<!--|<!doctype html|<html|<head|<title|<body)/i.test(res.body.slice(0, 1000));
       const xRobots = res.headers['x-robots-tag'] ?? null;
       const lines = [start.href, `Status: ${res.status}`];
       if (redirected) lines.push(`The URL redirects to ${res.url} (${res.chain.map((h) => h.status).join(' → ')}); everything below describes that destination.`);
@@ -323,7 +346,7 @@ export const checkTools: ToolDef[] = [
       if (res.status !== 200) reasons.push(`the status is ${res.status}`);
       if (xRobots && headerNoindex(xRobots)) reasons.push('noindex in the X-Robots-Tag header');
 
-      if (!/html/i.test(contentType)) {
+      if (!isHtml) {
         lines.push(`Indexable: ${reasons.length ? `no — ${reasons.join('; ')}` : 'not decided by page tags'}`, `Content type: ${contentType} — not an HTML page, so page-level tags were not read.`, `X-Robots-Tag: ${xRobots ?? 'none'}`);
         return ok(lines.join('\n'), { url: start.href, finalUrl: res.url, status: res.status, contentType, xRobotsTag: xRobots, indexable: reasons.length === 0 ? null : false });
       }
@@ -333,9 +356,12 @@ export const checkTools: ToolDef[] = [
       if (metaNoindex.length > 0) reasons.push(`noindex in the ${metaNoindex[0]!.agent} meta tag`);
       const canonical = head.canonicals[0] ?? null;
       const selfCanonical = canonical !== null && sameUrl(canonical, res.url);
-      if (canonical !== null && !selfCanonical) reasons.push(`the canonical points to another URL (${canonical}), which asks Google to index that one instead`);
+      const pointsAway = canonical !== null && !selfCanonical;
 
-      lines.push(`Indexable: ${reasons.length ? `no — ${reasons.join('; ')}` : 'yes, by the page\'s own signals'}`);
+      const canonicalHint = `the canonical points to another URL (${canonical}), a strong hint that asks Google to index that one instead, which Google may override`;
+      if (reasons.length > 0) lines.push(`Indexable: no — ${[...reasons, ...(pointsAway ? [canonicalHint] : [])].join('; ')}`);
+      else if (pointsAway) lines.push(`Indexable: probably not under this address — ${canonicalHint}`);
+      else lines.push("Indexable: yes, by the page's own signals");
       lines.push(head.title ? `Title (${head.title.length} characters): ${head.title}` : 'Title: missing');
       lines.push(head.description ? `Description (${head.description.length} characters): ${head.description}` : 'Description: missing');
       lines.push(
@@ -348,9 +374,11 @@ export const checkTools: ToolDef[] = [
       lines.push(`H1: ${head.h1.length === 0 ? 'none' : `${head.h1.length} — ${head.h1[0]}`}`);
       lines.push(`Language: ${head.lang ?? 'not declared'}`);
       const notes: string[] = [];
+      if (!sentType) notes.push('The server sent no Content-Type header; the page was read as HTML because it looks like HTML.');
+      if (head.bodyCanonicals.length > 0) notes.push(`${plural(head.bodyCanonicals.length, 'canonical tag is', 'canonical tags are')} outside the <head> (${head.bodyCanonicals.slice(0, 3).join(', ')}); Google ignores canonicals there.`);
       if (head.hreflang.length > 0) {
         lines.push(`Hreflang: ${head.hreflang.map((h) => `${h.lang} → ${h.href}`).join(' · ')}`);
-        if (!head.hreflang.some((h) => sameUrl(h.href, res.url))) notes.push('No hreflang entry points back to this page; each language version must list itself, or Google ignores the set.');
+        if (!head.hreflang.some((h) => sameUrl(h.href, res.url))) notes.push('No hreflang entry points back to this page; each language version should list itself, or Google may ignore the set.');
         if (!head.hreflang.some((h) => h.lang.toLowerCase() === 'x-default')) notes.push('No x-default hreflang entry (optional, but it tells Google which version to show other languages).');
       } else {
         lines.push('Hreflang: none');
@@ -366,8 +394,9 @@ export const checkTools: ToolDef[] = [
         finalUrl: res.url,
         status: res.status,
         chain: res.chain,
-        indexable: reasons.length === 0,
-        reasons,
+        // null: only the canonical speaks against it, and Google may override that.
+        indexable: reasons.length > 0 ? false : pointsAway ? null : true,
+        reasons: [...reasons, ...(pointsAway ? [canonicalHint] : [])],
         contentType,
         xRobotsTag: xRobots,
         ...head,
@@ -410,8 +439,8 @@ export const checkTools: ToolDef[] = [
       }
 
       const lines = [`${target.href} · ${args.strategy}`];
-      const pageLevel = hasMetrics(data.loadingExperience);
-      const field = pageLevel ? data.loadingExperience : hasMetrics(data.originLoadingExperience) ? data.originLoadingExperience : undefined;
+      const pageLevel = hasMetrics(data.loadingExperience) && !data.loadingExperience?.origin_fallback;
+      const field = hasMetrics(data.loadingExperience) ? data.loadingExperience : hasMetrics(data.originLoadingExperience) ? data.originLoadingExperience : undefined;
       let assessment: 'passed' | 'failed' | null = null;
       const fieldRows: Array<{ metric: string; value: string; rating: string }> = [];
       if (field?.metrics) {
@@ -448,12 +477,14 @@ export const checkTools: ToolDef[] = [
         ].filter(([, v]) => v);
         lines.push('', `Lab performance score: ${Math.round(score * 100)}/100 (one simulated ${args.strategy} load)`, ...(lab.length ? [lab.map(([k, v]) => `${k} ${v}`).join(' · ')] : []));
       }
+      // Older audits carry one total; newer "insight" audits estimate the saving per metric.
       const savings = Object.values(audits)
-        .filter((a) => (a.details?.overallSavingsMs ?? 0) > 0 && a.title)
-        .sort((a, b) => (b.details!.overallSavingsMs ?? 0) - (a.details!.overallSavingsMs ?? 0))
+        .map((a) => ({ title: a.title, displayValue: a.displayValue, ms: a.details?.overallSavingsMs || Math.max(0, a.metricSavings?.LCP ?? 0, a.metricSavings?.FCP ?? 0) }))
+        .filter((a) => a.ms > 0 && a.title)
+        .sort((a, b) => b.ms - a.ms)
         .slice(0, 5);
       if (savings.length > 0) {
-        lines.push('', 'Largest estimated savings (lab):', ...savings.map((a) => `- ${a.title} — about ${((a.details!.overallSavingsMs ?? 0) / 1000).toFixed(1)} s${a.displayValue ? ` (${a.displayValue})` : ''}`));
+        lines.push('', 'Largest estimated savings (lab):', ...savings.map((a) => `- ${a.title} — about ${(a.ms / 1000).toFixed(1)} s${a.displayValue ? ` (${a.displayValue})` : ''}`));
       }
       lines.push('', '- Lab numbers come from one simulated load and vary between runs; decide on the real-user numbers when they exist.');
 
@@ -464,7 +495,7 @@ export const checkTools: ToolDef[] = [
         field: fieldRows,
         coreWebVitals: assessment,
         labScore: typeof score === 'number' ? Math.round(score * 100) : null,
-        savings: savings.map((a) => ({ title: a.title, savingsMs: a.details!.overallSavingsMs })),
+        savings: savings.map((a) => ({ title: a.title, savingsMs: a.ms })),
       });
     },
   }),

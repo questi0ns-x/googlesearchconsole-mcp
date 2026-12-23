@@ -51,6 +51,10 @@ export function hasProvider(config: Config): boolean {
   return Boolean(config.dataforseoLogin && config.dataforseoPassword);
 }
 
+/** Both arrive with HTTP 200, on the whole answer or on the task. */
+const OUT_OF_FUNDS = new Set([40200, 40210]);
+const outOfFunds = (message: string) => new GscError('QUOTA_EXCEEDED', `DataForSEO: ${message}`, 'Add funds to the DataForSEO account.');
+
 interface DfsResponse<T> {
   status_code?: number;
   status_message?: string;
@@ -81,11 +85,12 @@ async function dfs<T>(ctx: Ctx, path: string, task: Record<string, unknown>): Pr
   if (!res.ok || top >= 40000) {
     const message = scrub(data.status_message ?? `HTTP ${res.status}`);
     if (res.status === 401 || top === 40100) throw new GscError('NOT_AUTHENTICATED', `DataForSEO refused the credentials: ${message}`, 'Check DATAFORSEO_LOGIN and DATAFORSEO_PASSWORD: they are the API login and password from the DataForSEO dashboard, not the website password.');
-    if (res.status === 402 || top === 40200) throw new GscError('QUOTA_EXCEEDED', `DataForSEO: ${message}`, 'Add funds to the DataForSEO account.');
+    if (res.status === 402 || OUT_OF_FUNDS.has(top)) throw outOfFunds(message);
     throw new GscError('UPSTREAM', `DataForSEO error: ${message}`);
   }
   const first = data.tasks?.[0];
   if (!first) throw new GscError('UPSTREAM', 'DataForSEO returned no task.');
+  if (OUT_OF_FUNDS.has(first.status_code ?? 0)) throw outOfFunds(scrub(first.status_message ?? 'insufficient funds'));
   if ((first.status_code ?? 20000) >= 40000) throw new GscError('UPSTREAM', `DataForSEO rejected the request: ${scrub(first.status_message ?? 'unknown error')}`);
   return { result: first.result ?? [], cost: first.cost ?? data.cost };
 }
@@ -95,7 +100,8 @@ async function suggest(ctx: Ctx, q: string, language: string, country: string): 
   const res = await ctx.fetch(`${SUGGEST}?${query}`, { signal: AbortSignal.timeout(15_000) });
   if (!res.ok) throw new GscError('UPSTREAM', `Google autocomplete answered ${res.status}.`, 'This endpoint is unofficial and may limit repeated use; wait and retry.');
   const data = (await res.json().catch(() => null)) as unknown;
-  const list = Array.isArray(data) && Array.isArray(data[1]) ? (data[1] as unknown[]) : [];
+  if (!Array.isArray(data) || !Array.isArray(data[1])) throw new GscError('UPSTREAM', 'Google autocomplete sent an answer this server cannot read.', 'This endpoint is unofficial and may be limiting requests; wait and retry.');
+  const list = data[1] as unknown[];
   return list.filter((s): s is string => typeof s === 'string');
 }
 
@@ -224,7 +230,7 @@ const providerTools: ToolDef[] = [
       keyword: z.string().trim().min(1).max(200),
       ...locationShape,
       device: z.enum(['desktop', 'mobile']).default('desktop'),
-      depth: z.number().int().min(10).max(100).default(20).describe('How many results to fetch. More costs more.'),
+      depth: z.number().int().min(10).max(100).default(20).describe('How many results to fetch. Billed per 10 results.'),
       domain: z.string().optional().describe('Domain to look for in the results, e.g. your own.'),
     },
     handler: async (args, ctx) => {
@@ -270,6 +276,7 @@ const providerTools: ToolDef[] = [
         location_code: locationCode(args),
         language_code: args.language,
         limit: args.limit,
+        item_types: ['organic'],
         order_by: ['ranked_serp_element.serp_item.etv,desc'],
       });
       const items = result[0]?.items ?? [];
@@ -313,7 +320,7 @@ const providerTools: ToolDef[] = [
           `Backlinks to ${target} (including subdomains)`,
           `Backlinks: ${n('backlinks')}`,
           `Referring domains: ${n('referring_domains')} (${n('referring_main_domains')} distinct main domains, ${n('referring_ips')} IP addresses)`,
-          `Referring domains that only link with nofollow: ${n('referring_domains_nofollow')}`,
+          `Referring domains with at least one nofollow link: ${n('referring_domains_nofollow')}`,
           `Broken backlinks (pointing to pages that return errors): ${n('broken_backlinks')}`,
           `DataForSEO rank: ${n('rank')} (their own 0-1000 score)`,
           '',

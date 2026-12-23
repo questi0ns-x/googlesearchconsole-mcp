@@ -55,11 +55,11 @@ describe('GscClient', () => {
     expect(sleeps).toEqual([7000]);
   });
 
-  it('gives up on persistent 429 with a quota error', async () => {
+  it('gives up on persistent 429 with a rate-limit error', async () => {
     const fetch = sequence([() => Response.json({ error: { message: 'Quota exceeded' } }, { status: 429 })]);
     const { c } = client(fetch);
     const err = await caught(c.request({ base: 'webmasters', method: 'GET', path: 'sites' }));
-    expect(err.code).toBe('QUOTA_EXCEEDED');
+    expect(err.code).toBe('RATE_LIMITED');
     expect(fetch.calls).toHaveLength(4);
   });
 

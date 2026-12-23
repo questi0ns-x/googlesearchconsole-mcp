@@ -132,7 +132,7 @@ After launch
 5. Run \`check_page\` on key new pages: status 200, no noindex left from staging, canonical pointing to the new URL.
 6. Run \`check_tls\` and \`check_dns\` for the new host.
 7. Run \`list_sitemaps\` and \`sitemap_urls\` for the new property: the sitemap lists new URLs only.
-8. Run \`inspect_urls\` on the top new URLs over the following days, and \`compare_periods\` weekly, old property against new.
+8. Run \`inspect_urls\` on the top new URLs over the following days, and \`search_chart\` weekly on the old property and on the new one: clicks should move from one to the other.
 
 Deliver a checklist with pass or fail per item and the URLs that fail. Save the migration date with \`add_note\`: later drops must be read against it.
 `,
@@ -164,7 +164,7 @@ Goal: measure the site's presence in AI Overviews and AI Mode.
 1. Run \`ai_performance\` for the last 28 days with \`dimension: "page"\`.
 2. Run it with \`dimension: "date"\` and \`compare: false\` to see the trend, and with \`dimension: "country"\`.
 3. For the pages cited most, compare their overall performance: \`compare_periods\` with a page filter. A page can gain AI impressions while losing classic clicks.
-4. Run \`check_page\` on the most cited pages and on comparable pages that are not cited: clear headings, direct answers near the top and valid structured data are what they tend to have in common.
+4. Run \`check_page\` on the most cited pages and on comparable pages that are not cited: note differences in title, H1 and structured data. A difference is an observation to test, not proof of why a page is cited.
 
 Deliver: AI clicks and impressions with the change, the pages behind them, pages that stopped being cited, and how AI CTR compares with the site's overall CTR. State the limits plainly: Google reports no queries and no position for AI results, combines AI Overviews with AI Mode, and has data only from 2026-05-18. Do not guess which searches triggered the citations.
 `,

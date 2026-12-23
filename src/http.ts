@@ -22,7 +22,7 @@ export interface HttpHandle {
 
 export const MIN_TOKEN_LENGTH = 16;
 const DEFAULT_MAX_BODY = 4 * 1024 * 1024;
-const LOOPBACK = new Set(['127.0.0.1', '::1', 'localhost']);
+const isLoopback = (host: string) => host === 'localhost' || host === '::1' || /^127\.\d+\.\d+\.\d+$/.test(host);
 
 const digest = (value: string) => createHash('sha256').update(value).digest();
 
@@ -47,15 +47,16 @@ function send(res: http.ServerResponse, status: number, message: string, headers
 
 function readBody(req: http.IncomingMessage, limit: number): Promise<Buffer | 'too-large'> {
   return new Promise((resolve, reject) => {
+    if (Number(req.headers['content-length']) > limit) return resolve('too-large');
     const chunks: Buffer[] = [];
     let size = 0;
-    let over = false;
     req.on('data', (chunk: Buffer) => {
       size += chunk.length;
-      if (size > limit) over = true;
-      else chunks.push(chunk);
+      if (size <= limit) return void chunks.push(chunk);
+      req.pause();
+      resolve('too-large');
     });
-    req.on('end', () => resolve(over ? 'too-large' : Buffer.concat(chunks)));
+    req.on('end', () => resolve(Buffer.concat(chunks)));
     req.on('error', reject);
   });
 }
@@ -75,7 +76,7 @@ export async function startHttp(ctx: Ctx, opts: HttpOptions): Promise<HttpHandle
     throw new Error(`GSC_MCP_HTTP_TOKEN must have at least ${MIN_TOKEN_LENGTH} characters. Generate one with: node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`);
   }
   const maxBody = opts.maxBodyBytes ?? DEFAULT_MAX_BODY;
-  const local = LOOPBACK.has(opts.host);
+  const local = isLoopback(opts.host);
 
   const server = http.createServer((req, res) => {
     void handle(req, res).catch((err: unknown) => {
@@ -87,11 +88,9 @@ export async function startHttp(ctx: Ctx, opts: HttpOptions): Promise<HttpHandle
 
   async function handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     const path = (req.url ?? '/').split('?')[0];
-    if (path === '/health' && req.method === 'GET') return send(res, 200, 'ok');
-
     // A web page can make the browser call 127.0.0.1 under its own host name
     // (DNS rebinding). Browsers always send the page's name as Host and Origin.
-    if (local && !LOOPBACK.has(hostName(req.headers.host))) return send(res, 403, 'Forbidden');
+    if (local && !isLoopback(hostName(req.headers.host))) return send(res, 403, 'Forbidden');
     const origin = req.headers.origin;
     if (origin !== undefined) {
       let originHost = '';
@@ -100,8 +99,10 @@ export async function startHttp(ctx: Ctx, opts: HttpOptions): Promise<HttpHandle
       } catch {
         // stays empty and is refused
       }
-      if (!LOOPBACK.has(originHost)) return send(res, 403, 'Forbidden');
+      if (!isLoopback(originHost)) return send(res, 403, 'Forbidden');
     }
+
+    if (path === '/health' && req.method === 'GET') return send(res, 200, 'ok');
 
     const header = req.headers.authorization ?? '';
     const given = /^Bearer\s+(.+)$/i.exec(header)?.[1]?.trim() ?? '';
@@ -111,7 +112,11 @@ export async function startHttp(ctx: Ctx, opts: HttpOptions): Promise<HttpHandle
     if (req.method !== 'POST') return send(res, 405, 'Method not allowed', { allow: 'POST' });
 
     const body = await readBody(req, maxBody);
-    if (body === 'too-large') return send(res, 413, 'Request body too large');
+    if (body === 'too-large') {
+      // Hang up once the answer is out, instead of reading the rest.
+      res.on('finish', () => req.socket.destroySoon());
+      return send(res, 413, 'Request body too large', { connection: 'close' });
+    }
     let message: unknown;
     try {
       message = JSON.parse(body.toString('utf8'));

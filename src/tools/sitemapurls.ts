@@ -34,7 +34,7 @@ export const sitemapUrlsTools: ToolDef[] = [
       const foreign = crawl.urls.filter((u) => host(u) !== host(root.href)).length;
       const problems = [...crawl.errors];
       if (foreign > 0) problems.push(`${foreign.toLocaleString('en-US')} ${foreign === 1 ? 'URL is' : 'URLs are'} on a different host than the sitemap; Google ignores those unless both hosts are verified in the same account.`);
-      if (crawl.truncated) problems.push('The crawl stopped at its limit (200 files or 50,000 URLs), so the list is incomplete.');
+      if (crawl.truncated) problems.push('The crawl stopped at its limit (200 files, 50,000 URLs or 45 seconds), so the list is incomplete.');
 
       const files = crawl.sitemaps.length;
       const lines = [

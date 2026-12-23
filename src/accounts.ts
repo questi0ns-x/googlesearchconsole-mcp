@@ -18,6 +18,9 @@ export function withAccount(ctx: Ctx, name: string | undefined, opts: { allowNew
   if (!isProfileName(profile)) {
     throw new GscError('INVALID_ARGUMENT', `"${name}" is not a valid account name.`, 'Account names use 1-32 characters from a-z, 0-9, "_" and "-".');
   }
+  if (ctx.config.serviceAccountFile || ctx.config.serviceAccountJson) {
+    throw new GscError('INVALID_ARGUMENT', 'This server runs as a service account, so other Google accounts cannot be chosen per call.', 'Leave out account, or remove the service account settings to use stored sign-ins.');
+  }
   const stored = ctx.auth.profiles();
   if (!opts.allowNew && !stored.includes(profile)) {
     throw new GscError(

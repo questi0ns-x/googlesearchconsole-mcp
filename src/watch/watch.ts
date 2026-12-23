@@ -32,6 +32,8 @@ export interface StartResult {
   total: number;
   added: number;
   removed: number;
+  /** Already watched, missing from this crawl, but kept because the crawl was incomplete. */
+  kept: number;
   outside: number;
   sitemaps: string[];
   problems: string[];
@@ -62,10 +64,11 @@ export async function startWatch(ctx: Ctx, site: string, sitemaps?: string[]): P
   }
   const now = ctx.now().toISOString();
   const wanted = new Set(urls);
-  const { added, removed } = ctx.store.tx(() => {
+  const { added, removed, kept } = ctx.store.tx(() => {
     const existing = new Set(ctx.store.all<{ url: string }>('SELECT url FROM watch_urls WHERE site = ?', site).map((r) => r.url));
     let add = 0;
     let remove = 0;
+    let keep = 0;
     for (const url of urls) {
       if (!existing.has(url)) {
         ctx.store.run('INSERT INTO watch_urls (site, url, added_at) VALUES (?, ?, ?)', site, url, now);
@@ -74,6 +77,11 @@ export async function startWatch(ctx: Ctx, site: string, sitemaps?: string[]): P
     }
     for (const url of existing) {
       if (!wanted.has(url)) {
+        // One failing sitemap must not wipe the results of the pages it lists.
+        if (crawl.incomplete) {
+          keep++;
+          continue;
+        }
         ctx.store.run('DELETE FROM watch_urls WHERE site = ? AND url = ?', site, url);
         remove++;
       }
@@ -84,19 +92,22 @@ export async function startWatch(ctx: Ctx, site: string, sitemaps?: string[]): P
       now,
       JSON.stringify(roots),
     );
-    return { added: add, removed: remove };
+    return { added: add, removed: remove, kept: keep };
   });
-  return { total: urls.length, added, removed, outside: crawl.urls.length - urls.length, sitemaps: roots, problems: crawl.errors, truncated: crawl.truncated };
+  return { total: urls.length + kept, added, removed, kept, outside: crawl.urls.length - urls.length, sitemaps: roots, problems: crawl.errors, truncated: crawl.truncated };
 }
 
 export interface RunResult {
   inspected: number;
   failed: number;
+  /** How many had a known status before this run, so a change could be seen. */
+  reinspected: number;
   watched: number;
   neverInspected: number;
   entered: string[];
   left: string[];
-  stoppedBy: 'quota' | 'time' | null;
+  stoppedBy: 'quota' | 'rate_limit' | 'time' | null;
+  stopMessage?: string;
   quotaLeft: number;
   /** URLs still due in this pass because the budget, quota or time ran out. */
   budget: number;
@@ -114,16 +125,19 @@ export async function runWatch(ctx: Ctx, site: string, opts: { budget: number; m
   const quota = inspectionsLeft(site, ctx);
   const take = Math.min(opts.budget, quota);
   const due = ctx.store
-    .all<{ url: string }>('SELECT url FROM watch_urls WHERE site = ? ORDER BY inspected_at IS NOT NULL, inspected_at, rowid LIMIT ?', site, take)
-    .map((r) => r.url);
+    .all<{ url: string; inspected_at: string | null }>('SELECT url, inspected_at FROM watch_urls WHERE site = ? ORDER BY inspected_at IS NOT NULL, inspected_at, rowid LIMIT ?', site, take);
+  const dueSince = new Map(due.map((r) => [r.url, r.inspected_at]));
 
   const startedAt = ctx.now().toISOString();
   const runId = ctx.store.run('INSERT INTO watch_runs (site, started_at) VALUES (?, ?)', site, startedAt);
   const entered: string[] = [];
   const left: string[] = [];
   let failed = 0;
+  let reinspected = 0;
 
-  const many = await inspectMany(ctx, site, due, {
+  const many = await inspectMany(ctx, site, due.map((r) => r.url), {
+    // Another run (a scheduled one, say) may have inspected it since this list was made.
+    skip: (url) => (ctx.store.get<{ inspected_at: string | null }>('SELECT inspected_at FROM watch_urls WHERE site = ? AND url = ?', site, url)?.inspected_at ?? null) !== dueSince.get(url),
     deadline: ctx.now().getTime() + opts.maxSeconds * 1000,
     onResult: (r) => {
       const ts = ctx.now().toISOString();
@@ -136,6 +150,7 @@ export async function runWatch(ctx: Ctx, site: string, opts: { budget: number; m
       }
       const s = r.summary;
       const old = ctx.store.get<{ state: string | null }>('SELECT state FROM watch_urls WHERE site = ? AND url = ?', site, r.url)?.state ?? null;
+      if (old !== null) reinspected++;
       const changed = old !== null && old !== state;
       ctx.store.tx(() => {
         ctx.store.run(
@@ -175,11 +190,13 @@ export async function runWatch(ctx: Ctx, site: string, opts: { budget: number; m
   return {
     inspected: many.results.length,
     failed,
+    reinspected,
     watched: watchedCount(ctx, site),
     neverInspected: ctx.store.get<{ n: number }>('SELECT COUNT(*) AS n FROM watch_urls WHERE site = ? AND inspected_at IS NULL', site)?.n ?? 0,
     entered,
     left,
     stoppedBy,
+    ...(many.stopMessage ? { stopMessage: many.stopMessage } : {}),
     quotaLeft: inspectionsLeft(site, ctx),
     budget: opts.budget,
   };
@@ -193,14 +210,15 @@ export function describeRun(site: string, r: RunResult): string {
   if (r.failed > 0) lines.push(`${r.failed.toLocaleString('en-US')} could not be inspected (Google returned an error or no status); their last known status is kept.`);
   if (r.left.length > 0) lines.push(`${r.left.length} left the index:`, ...bullets(r.left));
   if (r.entered.length > 0) lines.push(`${r.entered.length} entered the index:`, ...bullets(r.entered));
-  if (r.inspected > 0 && r.left.length === 0 && r.entered.length === 0) lines.push('No page changed between indexed and not indexed among the ones re-inspected.');
+  if (r.reinspected > 0 && r.left.length === 0 && r.entered.length === 0) lines.push('No page changed between indexed and not indexed among the ones re-inspected.');
   if (r.neverInspected > 0) lines.push(`${r.neverInspected.toLocaleString('en-US')} ${r.neverInspected === 1 ? 'has' : 'have'} never been inspected yet.`);
   if (r.stoppedBy === 'quota') lines.push("Stopped by today's URL inspection quota for this property (2,000 a day, resets at midnight Pacific Time).");
+  if (r.stoppedBy === 'rate_limit') lines.push(`Stopped early. ${r.stopMessage ?? 'Google is rate limiting this property.'}`);
   if (r.stoppedBy === 'time') lines.push('Stopped at the time limit for one call; results so far are saved.');
   lines.push(`Inspections left today for this property: ${r.quotaLeft.toLocaleString('en-US')}`);
   lines.push(
     r.neverInspected > 0 && r.quotaLeft > 0
-      ? 'Next step: call index_watch_run again to continue, or index_report for what is known so far.'
+      ? `Next step: ${r.stoppedBy === 'rate_limit' ? 'wait about 15 minutes, then ' : ''}call index_watch_run again to continue, or index_report for what is known so far.`
       : 'Next step: index_report shows the full picture.',
   );
   return lines.join('\n');
@@ -237,6 +255,15 @@ export interface Report {
   watching: boolean;
 }
 
+/** A cause that holds for every URL in the group; a cause that names one URL's canonical must not stand for all. */
+function commonCause(rows: UrlRow[]): string | null {
+  const causes = new Set(rows.map((r) => r.cause));
+  if (causes.size === 1) return rows[0]!.cause;
+  const all = [...causes];
+  if (all.every((c) => c?.startsWith('Google indexes a different canonical instead'))) return 'Google indexes a different canonical instead of each of these.';
+  return 'Differs by URL; inspect one with inspect_url.';
+}
+
 /** The page indexing report, rebuilt from saved inspections. */
 export function buildReport(ctx: Ctx, site: string, opts: { examples: number; sinceDays: number }): Report {
   const rows = ctx.store.all<UrlRow>(
@@ -267,7 +294,7 @@ export function buildReport(ctx: Ctx, site: string, opts: { examples: number; si
     notIndexed: notIndexed.length,
     failedLast: rows.filter((r) => r.last_error !== null).length,
     reasons: [...byReason.entries()]
-      .map(([coverage, list]) => ({ coverage, count: list.length, cause: list[0]!.cause, examples: list.slice(0, opts.examples).map((r) => r.url) }))
+      .map(([coverage, list]) => ({ coverage, count: list.length, cause: commonCause(list), examples: list.slice(0, opts.examples).map((r) => r.url) }))
       .sort((a, b) => b.count - a.count || a.coverage.localeCompare(b.coverage)),
     canonicalMismatches: mismatches.map((m) => ({ url: m.url, declared: m.user_canonical, chosen: m.google_canonical })),
     entered: changed.filter((r) => r.state === 'indexed').map((r) => ({ url: r.url, at: r.changed_at! })),

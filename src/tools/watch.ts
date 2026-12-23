@@ -25,8 +25,9 @@ export const watchTools: ToolDef[] = [
       const r = await startWatch(ctx, site, args.sitemaps);
       const lines = [`${site} — index watch`, `Watching ${n(r.total)} ${r.total === 1 ? 'URL' : 'URLs'} from ${r.sitemaps.join(', ')}.`];
       if (r.added !== r.total || r.removed > 0) lines.push(`Since the last time: ${n(r.added)} added, ${n(r.removed)} removed.`);
+      if (r.kept > 0) lines.push(`${n(r.kept)} ${r.kept === 1 ? 'URL that is' : 'URLs that are'} no longer in the sitemaps as read were kept with their results, because not every sitemap could be read completely.`);
       if (r.outside > 0) lines.push(`${n(r.outside)} ${r.outside === 1 ? 'URL in the sitemaps is' : 'URLs in the sitemaps are'} outside this property and cannot be inspected under it.`);
-      if (r.truncated) lines.push('The sitemap crawl stopped at its limit (200 files or 50,000 URLs); the watch list is incomplete.');
+      if (r.truncated) lines.push('The sitemap crawl stopped at its limit (200 files, 50,000 URLs or 45 seconds); the watch list is incomplete.');
       if (r.problems.length > 0) lines.push('Sitemap problems:', ...r.problems.slice(0, 10).map((p) => `- ${p}`));
       const days = Math.ceil(r.total / 2000);
       lines.push(

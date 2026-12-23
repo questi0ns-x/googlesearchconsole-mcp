@@ -148,6 +148,10 @@ export const dropTools: ToolDef[] = [
             inspectionNotes.push(`The URL inspection quota for this property was reached, so the remaining worst pages were not inspected (${err.message}) Run inspect_url on them once it resets.`);
             break;
           }
+          if (err instanceof GscError && err.code === 'RATE_LIMITED') {
+            inspectionNotes.push(`The remaining worst pages were not inspected. ${err.message}`);
+            break;
+          }
           inspectionNotes.push(`${share.key} could not be inspected: ${err instanceof Error ? err.message : String(err)}`);
         }
       }

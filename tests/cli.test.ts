@@ -121,7 +121,9 @@ describe('cli', () => {
       const health = await fetch(url.replace('/mcp', '/health'));
       expect(await health.text()).toBe('ok');
     } finally {
-      child.kill();
+      // Windows keeps the database file locked until the process is really gone.
+      const gone = new Promise((resolve) => child.once('exit', resolve));
+      if (child.exitCode === null && child.kill()) await gone;
     }
   }, 30_000);
 });

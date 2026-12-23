@@ -1,3 +1,5 @@
+import { scanTags } from './tokens.js';
+
 const NAMED: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
 
 export function decodeEntities(text: string): string {
@@ -10,15 +12,7 @@ export function decodeEntities(text: string): string {
   });
 }
 
-const clean = (text: string) => decodeEntities(text.replace(/<[^>]*>/g, '')).replace(/\s+/g, ' ').trim();
-
-function attributes(tag: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const m of tag.matchAll(/([^\s=/<>"']+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g)) {
-    out[m[1]!.toLowerCase()] = decodeEntities(m[2] ?? m[3] ?? m[4] ?? '').trim();
-  }
-  return out;
-}
+const clean = (text: string) => decodeEntities(text).replace(/\s+/g, ' ').trim();
 
 function absolute(href: string, base: string): string | null {
   try {
@@ -34,8 +28,10 @@ export interface PageHead {
   lang: string | null;
   /** Robots meta tags, one per crawler name ("robots", "googlebot"). */
   robots: Array<{ agent: string; content: string }>;
-  /** Every declared canonical, absolute. More than one is itself a problem. */
+  /** Every canonical declared in the head, absolute. More than one is itself a problem. */
   canonicals: string[];
+  /** Canonicals found outside the head, which Google ignores. */
+  bodyCanonicals: string[];
   hreflang: Array<{ lang: string; href: string }>;
   /** Top-level schema.org types found in JSON-LD. */
   jsonLdTypes: string[];
@@ -56,43 +52,80 @@ function ldTypes(node: unknown, into: Set<string>): void {
   if (obj['@graph']) ldTypes(obj['@graph'], into);
 }
 
+/** Elements allowed in the head. Anything else ends it, in browsers and for Google. */
+const HEAD_TAGS = new Set(['html', 'head', 'title', 'meta', 'link', 'script', 'style', 'base', 'noscript', 'template']);
+
 /** Reads the SEO-relevant tags of a page from its HTML source (no JavaScript is run). */
-export function extractHead(source: string, pageUrl: string): PageHead {
-  const html = source.replace(/<!--[\s\S]*?-->/g, '');
-  const head: PageHead = { title: null, description: null, lang: null, robots: [], canonicals: [], hreflang: [], jsonLdTypes: [], jsonLdErrors: 0, h1: [] };
-
-  const title = html.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
-  if (title && clean(title[1]!)) head.title = clean(title[1]!);
-  const htmlTag = html.match(/<html\b[^>]*>/i);
-  if (htmlTag) head.lang = attributes(htmlTag[0]).lang || null;
-
-  for (const m of html.matchAll(/<meta\b[^>]*>/gi)) {
-    const a = attributes(m[0]);
-    const name = (a.name ?? '').toLowerCase();
-    if (name === 'description' && head.description === null && a.content) head.description = a.content.replace(/\s+/g, ' ');
-    if ((name === 'robots' || name.startsWith('googlebot')) && a.content) head.robots.push({ agent: name, content: a.content });
-  }
-  for (const m of html.matchAll(/<link\b[^>]*>/gi)) {
-    const a = attributes(m[0]);
-    const rel = (a.rel ?? '').toLowerCase().split(/\s+/);
-    if (!a.href) continue;
-    const href = absolute(a.href, pageUrl);
-    if (!href) continue;
-    if (rel.includes('canonical')) head.canonicals.push(href);
-    else if (rel.includes('alternate') && a.hreflang) head.hreflang.push({ lang: a.hreflang, href });
-  }
+export function extractHead(html: string, pageUrl: string): PageHead {
+  const head: PageHead = { title: null, description: null, lang: null, robots: [], canonicals: [], bodyCanonicals: [], hreflang: [], jsonLdTypes: [], jsonLdErrors: 0, h1: [] };
   const types = new Set<string>();
-  for (const m of html.matchAll(/<script\b[^>]*type\s*=\s*["']?application\/ld\+json["']?[^>]*>([\s\S]*?)<\/script>/gi)) {
-    try {
-      ldTypes(JSON.parse(m[1]!), types);
-    } catch {
-      head.jsonLdErrors++;
+  let base = pageUrl;
+  let baseSeen = false;
+  let inHead = true;
+  let svgDepth = 0;
+  let heading: string[] | null = null;
+
+  for (const tag of scanTags(html)) {
+    if (heading) heading.push(tag.before);
+    if (tag.closing) {
+      if (tag.name === 'head') inHead = false;
+      else if (tag.name === 'svg' && svgDepth > 0) svgDepth--;
+      else if (tag.name === 'h1' && heading) {
+        const text = clean(heading.join(''));
+        if (text) head.h1.push(text);
+        heading = null;
+      }
+      continue;
+    }
+    if (!HEAD_TAGS.has(tag.name)) inHead = false;
+    const attr = (name: string) => decodeEntities(tag.attrs[name] ?? '').trim();
+    switch (tag.name) {
+      case 'html':
+        head.lang ??= attr('lang') || null;
+        break;
+      case 'svg':
+        svgDepth++;
+        break;
+      case 'h1':
+        heading ??= [];
+        break;
+      case 'title':
+        if (svgDepth === 0) head.title ??= clean(tag.raw ?? '') || null;
+        break;
+      case 'base': {
+        const href = attr('href');
+        if (!baseSeen && href) {
+          baseSeen = true;
+          base = absolute(href, pageUrl) ?? pageUrl;
+        }
+        break;
+      }
+      case 'meta': {
+        const name = attr('name').toLowerCase();
+        const content = attr('content');
+        if (!content) break;
+        if (name === 'description') head.description ??= content.replace(/\s+/g, ' ');
+        else if (name === 'robots' || name.startsWith('googlebot')) head.robots.push({ agent: name, content });
+        break;
+      }
+      case 'link': {
+        const rel = attr('rel').toLowerCase().split(/\s+/);
+        const href = attr('href') ? absolute(attr('href'), base) : null;
+        if (!href) break;
+        if (rel.includes('canonical')) (inHead ? head.canonicals : head.bodyCanonicals).push(href);
+        else if (inHead && rel.includes('alternate') && attr('hreflang')) head.hreflang.push({ lang: attr('hreflang'), href });
+        break;
+      }
+      case 'script':
+        if (attr('type').toLowerCase() !== 'application/ld+json') break;
+        try {
+          ldTypes(JSON.parse(tag.raw ?? ''), types);
+        } catch {
+          head.jsonLdErrors++;
+        }
+        break;
     }
   }
   head.jsonLdTypes = [...types];
-  for (const m of html.matchAll(/<h1\b[^>]*>([\s\S]*?)<\/h1>/gi)) {
-    const text = clean(m[1]!);
-    if (text) head.h1.push(text);
-  }
   return head;
 }

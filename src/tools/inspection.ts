@@ -113,7 +113,9 @@ export async function inspectUrl(site: string, url: string, ctx: Ctx, opts: { la
   } catch (err) {
     if (reserved) {
       try {
-        ctx.store.quotaAdd(bucket, day, -1);
+        // When Google says the day is used up, believe it over the local count (other tools share the quota).
+        const spent = err instanceof GscError && err.code === 'QUOTA_EXCEEDED';
+        ctx.store.quotaAdd(bucket, day, spent ? Math.max(0, INSPECT_PER_DAY - ctx.store.quotaUsed(bucket, day)) : -1);
       } catch {
         // Over-counting by one is harmless.
       }
@@ -223,24 +225,27 @@ export function indexState(s: InspectionSummary): IndexState {
 export interface ManyResult {
   /** One entry per URL that was attempted, in the order given. */
   results: Array<{ url: string; summary?: InspectionSummary; error?: string }>;
-  /** URLs not attempted because the quota or the time ran out. */
+  /** URLs without a result because a limit or the time stopped the batch, or because `skip` said so. */
   skipped: string[];
-  stoppedBy: 'quota' | 'time' | null;
+  stoppedBy: 'quota' | 'rate_limit' | 'time' | null;
+  /** What Google said, when it refused more requests. */
+  stopMessage?: string;
 }
 
 /**
  * Inspects several URLs with limited concurrency. A failing URL does not
- * stop the batch; an exhausted quota or a passed deadline does.
+ * stop the batch; an exhausted quota, a rate limit or a passed deadline does.
  */
 export async function inspectMany(
   ctx: Ctx,
   site: string,
   urls: string[],
-  opts: { concurrency?: number; deadline?: number; languageCode?: string; onResult?: (r: ManyResult['results'][number]) => void } = {},
+  opts: { concurrency?: number; deadline?: number; languageCode?: string; onResult?: (r: ManyResult['results'][number]) => void; skip?: (url: string) => boolean } = {},
 ): Promise<ManyResult> {
   const slots: Array<ManyResult['results'][number] | undefined> = new Array(urls.length).fill(undefined);
   let next = 0;
   let stoppedBy: ManyResult['stoppedBy'] = null;
+  let stopMessage: string | undefined;
 
   const worker = async () => {
     while (!stoppedBy && next < urls.length) {
@@ -250,12 +255,14 @@ export async function inspectMany(
       }
       const i = next++;
       const url = urls[i]!;
+      if (opts.skip?.(url)) continue;
       let entry: ManyResult['results'][number];
       try {
         entry = { url, summary: await inspectUrl(site, url, ctx, { languageCode: opts.languageCode }) };
       } catch (err) {
-        if (err instanceof GscError && err.code === 'QUOTA_EXCEEDED') {
-          stoppedBy ??= 'quota';
+        if (err instanceof GscError && (err.code === 'QUOTA_EXCEEDED' || err.code === 'RATE_LIMITED')) {
+          stoppedBy ??= err.code === 'QUOTA_EXCEEDED' ? 'quota' : 'rate_limit';
+          stopMessage ??= err.message;
           return;
         }
         entry = { url, error: err instanceof Error ? err.message : String(err) };
@@ -270,6 +277,7 @@ export async function inspectMany(
     results: slots.filter((x): x is ManyResult['results'][number] => x !== undefined),
     skipped: urls.filter((_, i) => slots[i] === undefined),
     stoppedBy,
+    ...(stopMessage ? { stopMessage } : {}),
   };
 }
 
@@ -316,7 +324,7 @@ export const inspectionTools: ToolDef[] = [
       ];
       if (rows.length > 0) lines.push('', table(['url', 'status', 'coverage', 'likely cause'], rows));
       if (many.skipped.length > 0) {
-        const why = many.stoppedBy === 'time' ? 'the time for one call ran out; call again with these' : "today's inspection quota for this property ran out; it resets at midnight Pacific Time";
+        const why = many.stoppedBy === 'time' ? 'the time for one call ran out; call again with these' : many.stoppedBy === 'rate_limit' ? `${many.stopMessage} Wait about 15 minutes, then call again with these` : "today's inspection quota for this property ran out; it resets at midnight Pacific Time";
         lines.push('', `${plural(many.skipped.length, 'URL was', 'URLs were')} not inspected: ${why}.`, ...many.skipped.slice(0, 50), ...(many.skipped.length > 50 ? [`…and ${many.skipped.length - 50} more`] : []));
       }
       lines.push('', `Inspections left today for this property: ${inspectionsLeft(site, ctx).toLocaleString('en-US')}`);

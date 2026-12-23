@@ -4,7 +4,7 @@ An open-source [MCP](https://modelcontextprotocol.io) server that connects any A
 
 It runs on your machine with your own Google credentials. There are no usage quotas beyond Google's own, and your data and tokens never leave your computer.
 
-> **Status:** all seven planned phases are implemented and covered by an offline test suite. The DataForSEO tools are written against the provider's v3 documentation and have not been run against a live account.
+> **Status:** all seven planned phases are implemented and covered by an offline test suite. The DataForSEO tools were checked against the provider's v3 documentation and have not been run against a live account.
 
 ## Tools
 
@@ -148,7 +148,7 @@ gsc-mcp --http --port 8787
 
 The server answers at `http://127.0.0.1:8787/mcp` (Streamable HTTP). Every request must carry `Authorization: Bearer <token>`; the server refuses to start without a token of at least 16 characters.
 
-- It listens on `127.0.0.1` only unless you pass `--host`. There is no TLS: to reach it from another machine, put an HTTPS reverse proxy in front.
+- It listens on `127.0.0.1` only unless you pass `--host`. There is no TLS: to reach it from another machine, put an HTTPS reverse proxy in front, and have it send `Host: 127.0.0.1` to the server (Caddy: `header_up Host 127.0.0.1`), because other host names are refused.
 - Anyone with the token can do everything the server is allowed to do with your Search Console account. Keep write tiers off unless you need them.
 - Requests whose `Host` or `Origin` header is not this machine are refused, so a web page cannot reach the server through your browser.
 - Each request is independent (no sessions). Confirmation prompts are not available over HTTP; deletions rely on the `confirm` argument.
@@ -200,7 +200,7 @@ Notes (`add_note`) are plain text in the local database. The server refuses text
 
 The `check_*` tools and `sitemap_urls` fetch hosts the AI chooses. To stop a model from using the server to probe your internal network, they refuse `localhost`, private, link-local and other non-public addresses, and re-check every redirect. Set `GSC_ALLOW_PRIVATE_HOSTS=1` to test a staging site on a private address. `PAGESPEED_API_KEY` is optional and raises the PageSpeed Insights quota.
 
-Known limit: the address is checked when the name is resolved, just before the request, and not pinned for the connection itself. A hostile DNS server that changes its answer in between could still point a request at a private address. Do not rely on this check as the only barrier on a machine that holds sensitive internal services.
+The connection goes to the exact address that was checked, so a DNS server that changes its answer in between gains nothing.
 
 `check_page` reads the HTML the server sends. It does not run JavaScript, so tags a page adds in the browser are not seen.
 
