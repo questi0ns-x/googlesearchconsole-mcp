@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { Ctx } from '../context.js';
 import { GscError } from '../errors.js';
-import { ok } from '../format.js';
+import { ok, table } from '../format.js';
 import { pacificDay } from '../google/ratelimit.js';
 import { isUnderSite, resolveSite } from '../google/siteurl.js';
 import { siteArg } from './sites.js';
@@ -78,27 +78,47 @@ export async function inspectUrl(site: string, url: string, ctx: Ctx, opts: { la
       'Pass a full URL (with https://) that is under this property, or pick the property that contains it with list_sites.',
     );
   }
+  // Reserve the unit before calling Google, so parallel inspections cannot
+  // both take the last one. The reservation is returned if the call fails.
   const day = pacificDay(ctx.now());
-  if (ctx.store.quotaUsed(inspectBucket(site), day) >= INSPECT_PER_DAY) {
-    throw new GscError(
-      'QUOTA_EXCEEDED',
-      `${site} has used all ${INSPECT_PER_DAY} URL inspections Google allows per day.`,
-      'The quota resets at midnight Pacific Time. Inspect the remaining URLs after that.',
-    );
+  const bucket = inspectBucket(site);
+  let reserved = false;
+  try {
+    const used = ctx.store.quotaAdd(bucket, day, 1);
+    reserved = true;
+    if (used > INSPECT_PER_DAY) {
+      ctx.store.quotaAdd(bucket, day, -1);
+      reserved = false;
+      throw new GscError(
+        'QUOTA_EXCEEDED',
+        `${site} has used all ${INSPECT_PER_DAY} URL inspections Google allows per day.`,
+        'The quota resets at midnight Pacific Time. Inspect the remaining URLs after that.',
+      );
+    }
+  } catch (err) {
+    if (err instanceof GscError) throw err;
+    // The counter is unavailable; an inspection is still worth more than a count.
   }
 
-  const res = await ctx.client.request<ApiInspection>({
-    base: 'searchconsole',
-    method: 'POST',
-    path: 'urlInspection/index:inspect',
-    body: { inspectionUrl: url, siteUrl: site, languageCode: opts.languageCode ?? 'en-US' },
-    limitKey: inspectBucket(site),
-    perMinute: INSPECT_PER_MIN,
-  });
+  let res: ApiInspection | undefined;
   try {
-    ctx.store.quotaAdd(inspectBucket(site), day, 1);
-  } catch {
-    // The inspection is already paid for; losing the counter must not lose the result.
+    res = await ctx.client.request<ApiInspection>({
+      base: 'searchconsole',
+      method: 'POST',
+      path: 'urlInspection/index:inspect',
+      body: { inspectionUrl: url, siteUrl: site, languageCode: opts.languageCode ?? 'en-US' },
+      limitKey: bucket,
+      perMinute: INSPECT_PER_MIN,
+    });
+  } catch (err) {
+    if (reserved) {
+      try {
+        ctx.store.quotaAdd(bucket, day, -1);
+      } catch {
+        // Over-counting by one is harmless.
+      }
+    }
+    throw err;
   }
 
   const result = res?.inspectionResult ?? {};
@@ -192,7 +212,123 @@ function describe(site: string, s: InspectionSummary): string {
   return lines.join('\n');
 }
 
+export type IndexState = 'indexed' | 'not indexed' | 'unknown';
+
+/** Whether Google has the page in its index, or 'unknown' when it gave no verdict. */
+export function indexState(s: InspectionSummary): IndexState {
+  if (isIndexed(s)) return 'indexed';
+  return ['FAIL', 'NEUTRAL', 'PARTIAL'].includes(s.verdict) ? 'not indexed' : 'unknown';
+}
+
+export interface ManyResult {
+  /** One entry per URL that was attempted, in the order given. */
+  results: Array<{ url: string; summary?: InspectionSummary; error?: string }>;
+  /** URLs not attempted because the quota or the time ran out. */
+  skipped: string[];
+  stoppedBy: 'quota' | 'time' | null;
+}
+
+/**
+ * Inspects several URLs with limited concurrency. A failing URL does not
+ * stop the batch; an exhausted quota or a passed deadline does.
+ */
+export async function inspectMany(
+  ctx: Ctx,
+  site: string,
+  urls: string[],
+  opts: { concurrency?: number; deadline?: number; languageCode?: string; onResult?: (r: ManyResult['results'][number]) => void } = {},
+): Promise<ManyResult> {
+  const slots: Array<ManyResult['results'][number] | undefined> = new Array(urls.length).fill(undefined);
+  let next = 0;
+  let stoppedBy: ManyResult['stoppedBy'] = null;
+
+  const worker = async () => {
+    while (!stoppedBy && next < urls.length) {
+      if (opts.deadline !== undefined && ctx.now().getTime() >= opts.deadline) {
+        stoppedBy = 'time';
+        return;
+      }
+      const i = next++;
+      const url = urls[i]!;
+      let entry: ManyResult['results'][number];
+      try {
+        entry = { url, summary: await inspectUrl(site, url, ctx, { languageCode: opts.languageCode }) };
+      } catch (err) {
+        if (err instanceof GscError && err.code === 'QUOTA_EXCEEDED') {
+          stoppedBy ??= 'quota';
+          return;
+        }
+        entry = { url, error: err instanceof Error ? err.message : String(err) };
+      }
+      slots[i] = entry;
+      opts.onResult?.(entry);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(opts.concurrency ?? 4, urls.length)) }, worker));
+
+  return {
+    results: slots.filter((x): x is ManyResult['results'][number] => x !== undefined),
+    skipped: urls.filter((_, i) => slots[i] === undefined),
+    stoppedBy,
+  };
+}
+
+const plural = (n: number, one: string, many: string) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
+
 export const inspectionTools: ToolDef[] = [
+  defineTool({
+    name: 'inspect_urls',
+    title: 'Inspect several URLs',
+    description:
+      'Index status of up to 200 URLs of one property in one call: indexed or not, Google\'s coverage state and the likely cause for each, with counts. Uses one of the 2000 daily inspections per URL and stops cleanly when the quota or the time for one call runs out, saying which URLs are left. For a whole site, use index_watch_start and index_watch_run instead.',
+    tier: 'read',
+    input: {
+      site: siteArg,
+      urls: z.array(z.string().url()).min(1).max(200).describe('Full URLs to inspect. All must belong to the property.'),
+      language: z.string().default('en-US').describe('Language for Google\'s messages (BCP-47).'),
+      max_seconds: z.number().int().min(5).max(300).default(50).describe('Stop starting new inspections after this long, so the call returns before the client gives up.'),
+    },
+    handler: async (args, ctx) => {
+      const site = await resolveSite(args.site, ctx);
+      const urls = [...new Set(args.urls)];
+      const outside = urls.filter((u) => !isUnderSite(u, site));
+      if (outside.length > 0) {
+        throw new GscError(
+          'INVALID_ARGUMENT',
+          `${plural(outside.length, 'URL does', 'URLs do')} not belong to the property ${site}: ${outside.slice(0, 5).join(', ')}${outside.length > 5 ? '…' : ''}`,
+          'Remove them, or inspect them under the property that contains them. Nothing was inspected.',
+        );
+      }
+      const many = await inspectMany(ctx, site, urls, { languageCode: args.language, deadline: ctx.now().getTime() + args.max_seconds * 1000 });
+      const count = { indexed: 0, 'not indexed': 0, unknown: 0, failed: 0 };
+      const rows = many.results.map((r) => {
+        if (!r.summary) {
+          count.failed++;
+          return [r.url, 'failed', null, r.error ?? null];
+        }
+        const state = indexState(r.summary);
+        count[state]++;
+        return [r.url, state, r.summary.coverageState, state === 'unknown' ? 'Google returned no index status for this URL.' : likelyCause(r.summary)];
+      });
+      const lines = [
+        `${site}`,
+        `${plural(many.results.length, 'URL', 'URLs')}: ${count.indexed} indexed, ${count['not indexed']} not indexed, ${count.unknown} unknown, ${count.failed} failed`,
+      ];
+      if (rows.length > 0) lines.push('', table(['url', 'status', 'coverage', 'likely cause'], rows));
+      if (many.skipped.length > 0) {
+        const why = many.stoppedBy === 'time' ? 'the time for one call ran out; call again with these' : "today's inspection quota for this property ran out; it resets at midnight Pacific Time";
+        lines.push('', `${plural(many.skipped.length, 'URL was', 'URLs were')} not inspected: ${why}.`, ...many.skipped.slice(0, 50), ...(many.skipped.length > 50 ? [`…and ${many.skipped.length - 50} more`] : []));
+      }
+      lines.push('', `Inspections left today for this property: ${inspectionsLeft(site, ctx).toLocaleString('en-US')}`);
+      return ok(lines.join('\n'), {
+        site,
+        counts: count,
+        results: many.results.map((r) => (r.summary ? { url: r.url, status: indexState(r.summary), coverage: r.summary.coverageState, likelyCause: likelyCause(r.summary) } : { url: r.url, status: 'failed', error: r.error })),
+        skipped: many.skipped,
+        stoppedBy: many.stoppedBy,
+      });
+    },
+  }),
   defineTool({
     name: 'inspect_url',
     title: 'Inspect a URL',

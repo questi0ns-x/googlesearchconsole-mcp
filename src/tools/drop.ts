@@ -9,7 +9,7 @@ import { ok, table } from '../format.js';
 import { resolveSite } from '../google/siteurl.js';
 import { analyticsShape, resolveDateRange } from './analytics.js';
 import { baseFromArgs, compareToArg, comparisonPeriod, splitParts, splitSentence, totalsTable } from './compare.js';
-import { inspectUrl, isIndexed, likelyCause } from './inspection.js';
+import { indexState, inspectUrl, likelyCause, type IndexState } from './inspection.js';
 import { defineTool, type ToolDef } from './types.js';
 
 /** A fall smaller than this is treated as normal variation. */
@@ -44,8 +44,6 @@ function lossSection(dimension: Breakdown, losses: Losses | undefined, limit: nu
   }
   return lines;
 }
-
-type IndexState = 'indexed' | 'not indexed' | 'unknown';
 
 export const dropTools: ToolDef[] = [
   defineTool({
@@ -143,7 +141,7 @@ export const dropTools: ToolDef[] = [
       for (const share of pages.slice(0, args.inspect_top)) {
         try {
           const s = await inspectUrl(site, share.key, ctx);
-          const state: IndexState = isIndexed(s) ? 'indexed' : ['FAIL', 'NEUTRAL', 'PARTIAL'].includes(s.verdict) ? 'not indexed' : 'unknown';
+          const state: IndexState = indexState(s);
           inspected.push({ url: share.key, state, coverage: s.coverageState, cause: state === 'unknown' ? null : likelyCause(s) });
         } catch (err) {
           if (err instanceof GscError && err.code === 'QUOTA_EXCEEDED') {

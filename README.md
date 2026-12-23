@@ -4,7 +4,7 @@ An open-source [MCP](https://modelcontextprotocol.io) server that connects any A
 
 It runs on your machine with your own Google credentials. There are no usage quotas beyond Google's own, and your data and tokens never leave your computer.
 
-> **Status:** phases 1 and 2 of 7. The core and analysis tools below work. Index monitoring, site checks, notes and playbooks are on the [roadmap](#roadmap).
+> **Status:** phases 1 to 3 of 7. Core, analysis and index monitoring work. Site checks, notes and playbooks are on the [roadmap](#roadmap).
 
 ## Tools
 
@@ -18,6 +18,12 @@ It runs on your machine with your own Google credentials. There are no usage quo
 | `ai_performance` | Clicks and impressions from AI Overviews and AI Mode against the previous period, by page, country, device or day | read |
 | `diagnose_traffic_drop` | Size of a drop, impressions versus CTR, the day it started, what lost the most and its share of the loss, index status of the worst pages, and a reading of the likely cause | read |
 | `inspect_url` | Index status of a URL: indexed or not and why, last crawl, robots and noindex state, declared vs Google-chosen canonical, sitemaps, rich result issues | read |
+| `inspect_urls` | Index status of up to 200 URLs in one call, with counts and likely causes | read |
+| `index_watch_start` | Build the list of URLs to monitor from the property's sitemaps | read (local data) |
+| `index_watch_run` | Inspect the next batch: never-inspected URLs first, then the stalest | read (local data) |
+| `index_report` | The Page indexing report Google has no API for: indexed and not indexed, every reason with examples, canonical conflicts, pages that entered or left the index | read |
+| `index_watch_stop` | Stop monitoring; optionally delete the saved results | read (local data) |
+| `sitemap_urls` | Download a sitemap or sitemap index and list its URLs and format problems (no sign-in needed) | read |
 | `list_sitemaps` | Submitted sitemaps with status, errors, warnings and URL counts | read |
 | `get_sitemap` | Details of one sitemap | read |
 | `get_capabilities` | What is enabled, which account is signed in, today's inspection quota | read |
@@ -131,6 +137,19 @@ A service account takes precedence over a stored OAuth sign-in when both are con
 
 After enabling write access, run `gsc-mcp auth` again so Google grants the wider scope.
 
+## Index Watch
+
+Search Console's API does not expose the Page indexing report. This server rebuilds it: `index_watch_start` reads your sitemaps, `index_watch_run` inspects the URLs in batches, and `index_report` summarises what Google said about each.
+
+Google allows 2,000 inspections a day per property, so a large site takes several days for a full pass, and each status is as of that page's own inspection date. An MCP server only runs while a chat client is open, so schedule the batch yourself:
+
+```bash
+# cron, daily at 06:00
+0 6 * * * GSC_OAUTH_CLIENT_FILE=/path/client.json gsc-mcp watch --site sc-domain:example.com --budget 500
+```
+
+On Windows, create a daily Task Scheduler task that runs the same command. Add `--refresh` to re-read the sitemaps first. Results live in the local database; nothing is sent anywhere but Google.
+
 ## How the analysis tools stay honest
 
 - Every figure is either reported by Google or computed from Google's figures by arithmetic the output names. No external CTR curves, no made-up search volumes.
@@ -154,7 +173,7 @@ Limits set by Google: 2,000 URL inspections per property per day, 25,000 rows pe
 
 1. **Core** — properties, performance, URL inspection, sitemaps, guarded writes. *Done.*
 2. **Analysis** — period comparison, striking-distance queries, low-CTR queries, cannibalisation, content decay, AI performance, traffic-drop diagnosis. *Done.*
-3. **Index Watch** — background inspection of sitemap URLs and a rebuilt Page indexing report with history.
+3. **Index Watch** — `index_report`, `inspect_urls`, `sitemap_urls`. *Done.*
 4. **Site checks** — DNS, redirects, robots.txt, TLS, on-page checks, PageSpeed and Core Web Vitals.
 5. **Memory and playbooks** — per-property notes and SEO playbooks as MCP prompts.
 6. **Remote and packaging** — Streamable HTTP transport, interactive charts, npm and `.mcpb` packages.

@@ -44,7 +44,50 @@ const MIGRATIONS: string[] = [
     detail TEXT
   );
   `,
+  `
+  CREATE TABLE watch_sites (site TEXT PRIMARY KEY, started_at TEXT NOT NULL, sitemaps TEXT NOT NULL);
+  CREATE TABLE watch_urls (
+    site TEXT NOT NULL,
+    url TEXT NOT NULL,
+    added_at TEXT NOT NULL,
+    inspected_at TEXT,
+    state TEXT,
+    coverage TEXT,
+    cause TEXT,
+    verdict TEXT,
+    google_canonical TEXT,
+    user_canonical TEXT,
+    canonical_mismatch INTEGER NOT NULL DEFAULT 0,
+    last_crawl TEXT,
+    last_error TEXT,
+    prev_state TEXT,
+    changed_at TEXT,
+    changed_run INTEGER,
+    PRIMARY KEY (site, url)
+  );
+  CREATE INDEX watch_urls_due ON watch_urls (site, inspected_at);
+  CREATE TABLE watch_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    site TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    finished_at TEXT,
+    inspected INTEGER NOT NULL DEFAULT 0,
+    errors INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE TABLE watch_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    site TEXT NOT NULL,
+    url TEXT NOT NULL,
+    ts TEXT NOT NULL,
+    run_id INTEGER,
+    state TEXT NOT NULL,
+    coverage TEXT
+  );
+  CREATE INDEX watch_history_url ON watch_history (site, url, ts);
+  `,
 ];
+
+type Param = string | number | null;
 
 export class Store {
   private readonly db: DatabaseSync;
@@ -134,6 +177,32 @@ export class Store {
     return this.db
       .prepare('SELECT ts, tool, site, target, outcome, detail FROM audit ORDER BY id DESC LIMIT ?')
       .all(limit) as unknown as AuditRow[];
+  }
+
+  /** Runs a statement that returns nothing. Returns the id of the inserted row, if any. */
+  run(sql: string, ...params: Param[]): number {
+    return Number(this.db.prepare(sql).run(...params).lastInsertRowid);
+  }
+
+  get<T>(sql: string, ...params: Param[]): T | undefined {
+    return this.db.prepare(sql).get(...params) as T | undefined;
+  }
+
+  all<T>(sql: string, ...params: Param[]): T[] {
+    return this.db.prepare(sql).all(...params) as unknown as T[];
+  }
+
+  /** Runs `fn` in one transaction: all of it is saved, or none. */
+  tx<T>(fn: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const out = fn();
+      this.db.exec('COMMIT');
+      return out;
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
   }
 
   close(): void {

@@ -11,6 +11,7 @@ import { inspectionTools } from './tools/inspection.js';
 import { sitemapsTools } from './tools/sitemaps.js';
 import { sitemapUrlsTools } from './tools/sitemapurls.js';
 import { sitesTools } from './tools/sites.js';
+import { watchTools } from './tools/watch.js';
 import { systemTools } from './tools/system.js';
 import type { ToolDef, ToolResult } from './tools/types.js';
 import { VERSION } from './version.js';
@@ -20,7 +21,8 @@ const INSTRUCTIONS =
 
 const PROMPT_TIMEOUT_MS = 10 * 60 * 1000;
 
-function annotations(tier: Tier) {
+function annotations(tier: Tier, localWrite = false) {
+  if (tier === 'read' && localWrite) return { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true };
   if (tier === 'read') return { readOnlyHint: true, openWorldHint: true };
   if (tier === 'write') return { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true };
   return { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true };
@@ -31,7 +33,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 /** Tool groups other than the system tools. Each task appends its group here. */
-export const featureTools: ToolDef[] = [...sitesTools, ...analyticsTools, ...compareTools, ...insightsTools, ...aiTools, ...dropTools, ...inspectionTools, ...sitemapsTools, ...sitemapUrlsTools];
+export const featureTools: ToolDef[] = [...sitesTools, ...analyticsTools, ...compareTools, ...insightsTools, ...aiTools, ...dropTools, ...inspectionTools, ...sitemapsTools, ...sitemapUrlsTools, ...watchTools];
 
 /** Every tool the server knows about, before tier filtering. */
 export const allTools: ToolDef[] = [...systemTools(() => []), ...featureTools];
@@ -68,7 +70,7 @@ export function createServer(ctx: Ctx, tools?: ToolDef[]): McpServer {
         title: tool.title,
         description: tool.description,
         inputSchema: tool.input,
-        annotations: { title: tool.title, ...annotations(tool.tier) },
+        annotations: { title: tool.title, ...annotations(tool.tier, tool.localWrite) },
       },
       async (args: Record<string, unknown>) => {
         let result: ToolResult;

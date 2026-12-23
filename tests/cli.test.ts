@@ -38,6 +38,19 @@ describe('cli', () => {
     expect(res.stdout).toContain('GSC_ALLOW_WRITE');
   });
 
+  it('documents the watch command and refuses to run it without a property', () => {
+    expect(run(['--help']).stdout).toContain('gsc-mcp watch --site');
+    const res = run(['watch']);
+    expect(res.status).toBe(2);
+    expect(res.stderr).toContain('--site');
+  });
+
+  it('rejects a watch budget that is not a number between 1 and 2000', () => {
+    const res = run(['watch', '--site', 'example.com', '--budget', 'lots']);
+    expect(res.status).toBe(2);
+    expect(res.stderr).toContain('--budget');
+  });
+
   it('rejects an unknown command with exit code 2', () => {
     const res = run(['frobnicate']);
     expect(res.status).toBe(2);

@@ -18,6 +18,8 @@ export interface ToolDef<S extends z.ZodRawShape = z.ZodRawShape> {
   description: string;
   /** read: always on. write: GSC_ALLOW_WRITE. destructive: GSC_ALLOW_DESTRUCTIVE. */
   tier: Tier;
+  /** Changes this server's own database (never Google data). Reported to clients as not read-only. */
+  localWrite?: boolean;
   input: S;
   handler(args: z.infer<z.ZodObject<S>>, ctx: Ctx): Promise<ToolResult>;
 }

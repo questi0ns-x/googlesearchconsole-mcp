@@ -5,6 +5,8 @@ import { loadConfig } from './config.js';
 import { createCtx } from './context.js';
 import { GscError } from './errors.js';
 import { createAuth } from './google/auth.js';
+import { resolveSite } from './google/siteurl.js';
+import { describeRun, isWatching, runWatch, startWatch } from './watch/watch.js';
 import { createServer } from './server.js';
 import { VERSION } from './version.js';
 
@@ -14,6 +16,8 @@ MCP server for Google Search Console.
 Usage:
   gsc-mcp                      Start the MCP server on stdio (what AI clients run)
   gsc-mcp auth [--profile p]   Sign in with Google and store the token
+  gsc-mcp watch --site <property> [--budget 500] [--refresh]
+                               Inspect the next batch of watched URLs (for cron or Task Scheduler)
   gsc-mcp --version
   gsc-mcp --help
 
@@ -44,6 +48,9 @@ async function main(): Promise<number> {
         version: { type: 'boolean', short: 'v' },
         help: { type: 'boolean', short: 'h' },
         profile: { type: 'string' },
+        site: { type: 'string' },
+        budget: { type: 'string' },
+        refresh: { type: 'boolean' },
       },
     });
   } catch (e) {
@@ -62,13 +69,45 @@ async function main(): Promise<number> {
   }
 
   const command = positionals[0];
-  if (command !== undefined && command !== 'auth') {
+  if (command !== undefined && command !== 'auth' && command !== 'watch') {
     err(`Unknown command "${command}".\n\n${USAGE}`);
     return 2;
   }
 
+  let budget = 500;
+  if (command === 'watch') {
+    if (!values.site) {
+      err('watch needs --site <property>, for example: gsc-mcp watch --site sc-domain:example.com');
+      return 2;
+    }
+    if (values.budget !== undefined) {
+      budget = Number(values.budget);
+      if (!Number.isInteger(budget) || budget < 1 || budget > 2000) {
+        err('--budget must be a whole number between 1 and 2000 (Google allows 2000 inspections a day per property).');
+        return 2;
+      }
+    }
+  }
+
   const env = values.profile ? { ...process.env, GSC_PROFILE: values.profile } : process.env;
   const config = loadConfig(env);
+
+  if (command === 'watch') {
+    const ctx = createCtx(config);
+    try {
+      const site = await resolveSite(values.site!, ctx);
+      if (values.refresh || !isWatching(ctx, site)) {
+        const started = await startWatch(ctx, site);
+        err(`Watch list: ${started.total} URLs (${started.added} added, ${started.removed} removed).`);
+      }
+      // No chat client is waiting here, so the budget is the only bound.
+      const result = await runWatch(ctx, site, { budget, maxSeconds: 6 * 60 * 60 });
+      process.stdout.write(`${describeRun(site, result)}\n`);
+      return 0;
+    } finally {
+      ctx.store.close();
+    }
+  }
 
   if (command === 'auth') {
     const state = await createAuth(config).login();

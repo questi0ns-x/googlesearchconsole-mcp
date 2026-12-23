@@ -206,3 +206,34 @@ export const EXAMPLE_SITES = route('GET', '/webmasters/v3/sites', {
 export function analyticsBodies(ctx: TestCtx): AnalyticsBody[] {
   return ctx.fetch.calls.filter((c) => c.url.includes('/searchAnalytics/query')).map((c) => c.body as AnalyticsBody);
 }
+
+export type FakeIndexState = 'indexed' | 'noindex' | 'crawled' | 'canonical' | 'unknown' | 'error';
+
+const INSPECTIONS: Record<Exclude<FakeIndexState, 'error'>, unknown> = {
+  indexed: { indexStatusResult: { verdict: 'PASS', coverageState: 'Submitted and indexed', indexingState: 'INDEXING_ALLOWED', robotsTxtState: 'ALLOWED', pageFetchState: 'SUCCESSFUL', lastCrawlTime: '2026-12-20T10:00:00Z' } },
+  noindex: { indexStatusResult: { verdict: 'NEUTRAL', coverageState: "Excluded by 'noindex' tag", indexingState: 'BLOCKED_BY_META_TAG', robotsTxtState: 'ALLOWED', pageFetchState: 'SUCCESSFUL' } },
+  crawled: { indexStatusResult: { verdict: 'NEUTRAL', coverageState: 'Crawled - currently not indexed', indexingState: 'INDEXING_ALLOWED', robotsTxtState: 'ALLOWED', pageFetchState: 'SUCCESSFUL' } },
+  canonical: { indexStatusResult: { verdict: 'PASS', coverageState: 'Submitted and indexed', googleCanonical: 'https://example.com/other', userCanonical: 'https://example.com/declared' } },
+  unknown: {},
+};
+
+/** Fake URL inspection endpoint. `states` is read on every call, so a test can change it between runs. */
+export function inspectRoute(states: Record<string, FakeIndexState>, fallback: FakeIndexState = 'indexed'): FakeRoute {
+  return route('POST', 'index:inspect', (c: FakeCall) => {
+    const state = states[(c.body as { inspectionUrl: string }).inspectionUrl] ?? fallback;
+    if (state === 'error') return Response.json({ error: { message: 'Invalid URL' } }, { status: 400 });
+    return Response.json({ inspectionResult: INSPECTIONS[state] });
+  });
+}
+
+export function inspectionCalls(ctx: TestCtx): string[] {
+  return ctx.fetch.calls.filter((c) => c.url.includes('index:inspect')).map((c) => (c.body as { inspectionUrl: string }).inspectionUrl);
+}
+
+/** A property with one submitted sitemap that lists the given URLs. */
+export function sitemapRoutes(urls: () => string[]): FakeRoute[] {
+  return [
+    route('GET', '/sitemaps', { sitemap: [{ path: 'https://example.com/sitemap.xml' }] }),
+    route('GET', 'https://example.com/sitemap.xml', () => new Response(`<urlset>${urls().map((u) => `<url><loc>${u}</loc></url>`).join('')}</urlset>`)),
+  ];
+}
