@@ -1,0 +1,70 @@
+{
+  "$schema": "https://raw.githubusercontent.com/anthropics/mcpb/main/schemas/mcpb-manifest-v0.4.schema.json",
+  "manifest_version": "0.4",
+  "name": "googlesearchconsole-mcp",
+  "display_name": "Google Search Console",
+  "version": "0.1.0",
+  "description": "Search performance, URL inspection, an indexing report, site checks and SEO playbooks from your own Google Search Console account.",
+  "long_description": "Runs on your machine with your own Google credentials. Read-only unless you enable writing. Needs an OAuth \"Desktop app\" client or a service account from Google Cloud; see the README for the five-minute setup.",
+  "author": { "name": "questi0ns-x", "url": "https://github.com/questi0ns-x" },
+  "repository": { "type": "git", "url": "https://github.com/questi0ns-x/googlesearchconsole-mcp" },
+  "homepage": "https://github.com/questi0ns-x/googlesearchconsole-mcp",
+  "documentation": "https://github.com/questi0ns-x/googlesearchconsole-mcp#readme",
+  "support": "https://github.com/questi0ns-x/googlesearchconsole-mcp/issues",
+  "license": "MIT",
+  "keywords": ["seo", "google-search-console", "search-console", "indexing"],
+  "server": {
+    "type": "node",
+    "entry_point": "dist/cli.js",
+    "mcp_config": {
+      "command": "node",
+      "args": ["${__dirname}/dist/cli.js"],
+      "env": {
+        "GSC_OAUTH_CLIENT_FILE": "${user_config.oauth_client_file}",
+        "GSC_SERVICE_ACCOUNT_FILE": "${user_config.service_account_file}",
+        "GSC_ALLOW_WRITE": "${user_config.allow_write}",
+        "GSC_ALLOW_DESTRUCTIVE": "${user_config.allow_destructive}",
+        "PAGESPEED_API_KEY": "${user_config.pagespeed_key}"
+      }
+    }
+  },
+  "user_config": {
+    "oauth_client_file": {
+      "type": "file",
+      "title": "OAuth client file",
+      "description": "The JSON of an OAuth client of type \"Desktop app\" from Google Cloud. After installing, ask the assistant to sign in to Search Console. Leave empty if you use a service account.",
+      "required": false
+    },
+    "service_account_file": {
+      "type": "file",
+      "title": "Service account key (alternative)",
+      "description": "A service account key JSON. Add its email as a user of each property in Search Console.",
+      "required": false
+    },
+    "allow_write": {
+      "type": "boolean",
+      "title": "Allow submitting sitemaps",
+      "description": "Off: the server is read-only and asks Google for read-only access.",
+      "default": false
+    },
+    "allow_destructive": {
+      "type": "boolean",
+      "title": "Allow deleting sitemaps and adding or removing properties",
+      "description": "Each deletion still needs the exact name typed back as confirmation.",
+      "default": false
+    },
+    "pagespeed_key": {
+      "type": "string",
+      "title": "PageSpeed Insights API key (optional)",
+      "description": "Only raises the quota of the page_speed tool.",
+      "sensitive": true,
+      "required": false
+    }
+  },
+  "tools_generated": true,
+  "prompts_generated": true,
+  "compatibility": {
+    "platforms": ["darwin", "win32", "linux"],
+    "runtimes": { "node": ">=22.13.0" }
+  }
+}

@@ -11,3 +11,5 @@ client_secret*.json
 .env
 .env.*
 *.log
+*.tgz
+*.mcpb

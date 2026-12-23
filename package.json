@@ -13,6 +13,7 @@
   },
   "files": [
     "dist",
+    "manifest.json",
     "README.md",
     "LICENSE"
   ],
@@ -21,6 +22,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "dev": "tsx src/cli.ts",
+    "mcpb": "npm run build && npx -y @anthropic-ai/mcpb pack . googlesearchconsole-mcp.mcpb",
     "prepare": "npm run build"
   },
   "repository": {

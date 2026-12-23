@@ -33,7 +33,9 @@ function flag(value: string | undefined): boolean {
 
 function nonEmpty(value: string | undefined): string | undefined {
   const v = value?.trim();
-  return v ? v : undefined;
+  // Installers that fill "${user_config.x}" placeholders can leave an optional one as it was.
+  if (!v || /^\$\{[^}]*\}$/.test(v)) return undefined;
+  return v;
 }
 
 function resolveHome(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string {

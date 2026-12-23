@@ -65,4 +65,11 @@ describe('loadConfig', () => {
     expect(c.oauthClientFile).toBe('/k.json');
     expect(c.serviceAccountJson).toBe('{}');
   });
+
+  it('treats a placeholder the installer left unfilled as not set', () => {
+    const c = loadConfig({ GSC_MCP_HOME: '/h', GSC_OAUTH_CLIENT_FILE: '${user_config.oauth_client_file}', PAGESPEED_API_KEY: '${user_config.pagespeed_key}', GSC_ALLOW_WRITE: '${user_config.allow_write}' }, 'linux');
+    expect(c.oauthClientFile).toBeUndefined();
+    expect(c.pagespeedKey).toBeUndefined();
+    expect(c.allowWrite).toBe(false);
+  });
 });
