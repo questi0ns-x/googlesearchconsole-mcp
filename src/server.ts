@@ -4,6 +4,7 @@ import type { Ctx } from './context.js';
 import { fail } from './format.js';
 import { analyticsTools } from './tools/analytics.js';
 import { compareTools } from './tools/compare.js';
+import { insightsTools } from './tools/insights.js';
 import { inspectionTools } from './tools/inspection.js';
 import { sitemapsTools } from './tools/sitemaps.js';
 import { sitesTools } from './tools/sites.js';
@@ -27,7 +28,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 /** Tool groups other than the system tools. Each task appends its group here. */
-export const featureTools: ToolDef[] = [...sitesTools, ...analyticsTools, ...compareTools, ...inspectionTools, ...sitemapsTools];
+export const featureTools: ToolDef[] = [...sitesTools, ...analyticsTools, ...compareTools, ...insightsTools, ...inspectionTools, ...sitemapsTools];
 
 /** Every tool the server knows about, before tier filtering. */
 export const allTools: ToolDef[] = [...systemTools(() => []), ...featureTools];
