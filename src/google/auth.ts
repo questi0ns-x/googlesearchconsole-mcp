@@ -62,6 +62,10 @@ const LOGIN_HINT = 'Run `gsc-mcp auth` (or the auth_login tool) to sign in with 
 const CLIENT_HINT =
   'Create an OAuth client of type "Desktop app" in Google Cloud, then set GSC_OAUTH_CLIENT_FILE to the downloaded JSON (or GSC_OAUTH_CLIENT_JSON to its contents). A service account works too: set GSC_SERVICE_ACCOUNT_FILE.';
 
+export function isProfileName(profile: string): boolean {
+  return PROFILE_RE.test(profile);
+}
+
 function assertProfile(profile: string): void {
   if (!PROFILE_RE.test(profile)) {
     throw new Error(`Invalid profile name "${profile}". Use 1-32 characters from a-z, 0-9, "_" and "-".`);

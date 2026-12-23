@@ -8,8 +8,17 @@ export interface SiteEntry {
 
 const DOMAIN_PREFIX = 'sc-domain:';
 const CACHE_MS = 5 * 60 * 1000;
-// Keyed on the store: the server hands each tool call a shallow copy of the context.
-const cache = new WeakMap<object, { at: number; sites: SiteEntry[] }>();
+// Keyed on the store (the server hands each tool call a shallow copy of the context), then on the account.
+const cache = new WeakMap<object, Map<string, { at: number; sites: SiteEntry[] }>>();
+
+function cacheOf(ctx: Ctx): Map<string, { at: number; sites: SiteEntry[] }> {
+  let map = cache.get(ctx.store);
+  if (!map) {
+    map = new Map();
+    cache.set(ctx.store, map);
+  }
+  return map;
+}
 
 export function isDomainProperty(site: string): boolean {
   return site.startsWith(DOMAIN_PREFIX);
@@ -59,18 +68,18 @@ export function isUnderSite(url: string, site: string): boolean {
 
 /** Properties the signed-in account can see. Cached for five minutes per context. */
 export async function listSites(ctx: Ctx): Promise<SiteEntry[]> {
-  const hit = cache.get(ctx.store);
+  const hit = cacheOf(ctx).get(ctx.config.profile);
   const now = ctx.now().getTime();
   if (hit && now - hit.at < CACHE_MS) return hit.sites;
   const res = await ctx.client.request<{ siteEntry?: SiteEntry[] }>({ base: 'webmasters', method: 'GET', path: 'sites' });
   const sites = res?.siteEntry ?? [];
-  cache.set(ctx.store, { at: now, sites });
+  cacheOf(ctx).set(ctx.config.profile, { at: now, sites });
   return sites;
 }
 
 /** Call after adding or deleting a property. */
 export function forgetSites(ctx: Ctx): void {
-  cache.delete(ctx.store);
+  cacheOf(ctx).delete(ctx.config.profile);
 }
 
 function hostOf(value: string): string | undefined {

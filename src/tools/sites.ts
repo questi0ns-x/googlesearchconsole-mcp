@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { withAccount } from '../accounts.js';
 import { GscError } from '../errors.js';
 import { ok, table } from '../format.js';
 import { forgetSites, isDomainProperty, listSites, normalizeSiteUrl, resolveSite, sitePath, type SiteEntry } from '../google/siteurl.js';
@@ -35,10 +36,40 @@ export const sitesTools: ToolDef[] = [
     description:
       'Lists every Search Console property the signed-in account can access, with its type (domain or url-prefix) and permission level. Call this first: other tools need the exact property identifier shown here.',
     tier: 'read',
+    account: true,
     input: {
       include_unverified: z.boolean().default(false).describe('Also list properties that were added but never verified. They have no data.'),
     },
     handler: async (args, ctx) => {
+      const profiles = ctx.auth.profiles();
+      const state = await ctx.auth.state();
+      const named = (args as { account?: string }).account;
+      if (!named && state.mode !== 'service_account' && profiles.length > 1) {
+        // Several Google accounts are signed in: show them all, so the model can find a property without guessing the account.
+        const rows: Array<{ account: string; entry: SiteEntry }> = [];
+        const failures: string[] = [];
+        for (const profile of profiles) {
+          try {
+            for (const entry of await listSites(withAccount(ctx, profile))) rows.push({ account: profile, entry });
+          } catch (err) {
+            failures.push(`- ${profile}: ${err instanceof Error ? err.message : String(err)}`);
+          }
+        }
+        const hiddenCount = rows.filter((r) => r.entry.permissionLevel === UNVERIFIED).length;
+        const visible = (args.include_unverified ? rows : rows.filter((r) => r.entry.permissionLevel !== UNVERIFIED)).sort(
+          (a, b) => a.account.localeCompare(b.account) || a.entry.siteUrl.localeCompare(b.entry.siteUrl),
+        );
+        const out = [
+          `${visible.length} ${visible.length === 1 ? 'property' : 'properties'} across ${profiles.length} Google accounts:`,
+          '',
+          table(['property', 'type', 'permission', 'account'], visible.map((r) => [...row(r.entry), r.account])),
+        ];
+        const other = visible.find((r) => r.account !== ctx.config.profile)?.account ?? profiles.find((p) => p !== ctx.config.profile);
+        out.push('', `The default account is "${ctx.config.profile}". To work on a property of another account, pass its name to the tool, e.g. account: "${other}".`);
+        if (!args.include_unverified && hiddenCount > 0) out.push(`${hiddenCount} unverified ${hiddenCount === 1 ? 'property is' : 'properties are'} hidden (include_unverified: true shows them).`);
+        if (failures.length > 0) out.push('', 'Accounts that could not be read:', ...failures);
+        return ok(out.join('\n'), { sites: visible.map((r) => ({ site: r.entry.siteUrl, type: kind(r.entry.siteUrl), permission: r.entry.permissionLevel, account: r.account })) });
+      }
       const all = await listSites(ctx);
       if (all.length === 0) {
         return ok('This account has no Search Console properties. Check auth_status to confirm which account is signed in; a service account must be added to each property under Settings > Users and permissions.');

@@ -1,5 +1,6 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
+import { accountArg, withAccount } from './accounts.js';
 import { tierAllowed, type Tier } from './config.js';
 import type { Ctx } from './context.js';
 import { fail } from './format.js';
@@ -22,7 +23,7 @@ import type { ToolDef, ToolResult } from './tools/types.js';
 import { VERSION } from './version.js';
 
 const INSTRUCTIONS =
-  'Google Search Console access. Start with list_sites to get exact property identifiers (domain properties look like "sc-domain:example.com"). Dates are in Pacific Time and the most recent days are provisional. Write and destructive tools only exist when the operator enabled them; get_capabilities explains what is on. Before analysing a property, read its saved context with list_notes. For multi-step work (audits, reports, explaining a drop) read the matching playbook with list_skills and read_skill.';
+  'Google Search Console access. Start with list_sites to get exact property identifiers (domain properties look like "sc-domain:example.com"). When several Google accounts are signed in, list_sites shows which account each property belongs to; pass that name as `account` to the other tools. Dates are in Pacific Time and the most recent days are provisional. Write and destructive tools only exist when the operator enabled them; get_capabilities explains what is on. Before analysing a property, read its saved context with list_notes. For multi-step work (audits, reports, explaining a drop) read the matching playbook with list_skills and read_skill.';
 
 const PROMPT_TIMEOUT_MS = 10 * 60 * 1000;
 
@@ -69,18 +70,21 @@ export function createServer(ctx: Ctx, tools?: ToolDef[]): McpServer {
   for (const tool of candidates) {
     if (!tierAllowed(ctx.config, tool.tier)) continue;
     registered.push(tool.name);
+    // Anything that talks to Google about a property can be pointed at another signed-in account.
+    const takesAccount = tool.account === true || 'site' in tool.input;
     server.registerTool(
       tool.name,
       {
         title: tool.title,
         description: tool.description,
-        inputSchema: tool.input,
+        inputSchema: takesAccount ? { ...tool.input, account: accountArg } : tool.input,
         annotations: { title: tool.title, ...annotations(tool.tier, tool.localWrite) },
       },
       async (args: Record<string, unknown>) => {
         let result: ToolResult;
         try {
-          result = await tool.handler(args as never, { ...ctx, askUser });
+          const scoped = takesAccount ? withAccount(ctx, args.account as string | undefined, { allowNew: tool.name === 'auth_login' }) : ctx;
+          result = await tool.handler(args as never, { ...scoped, askUser });
         } catch (err) {
           result = fail(err);
         }

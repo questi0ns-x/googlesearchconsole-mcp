@@ -70,14 +70,15 @@ export function systemTools(registered: () => string[]): ToolDef[] {
     defineTool({
       name: 'auth_status',
       title: 'Sign-in status',
-      description: 'Shows which Google account or service account the server is using, what access it was granted, and the stored profiles.',
+      description: 'Shows which Google account or service account the server is using, what access it was granted, and the other stored accounts (profiles).',
       tier: 'read',
+      account: true,
       input: {},
       handler: async (_args, ctx: Ctx) => {
         const state = await ctx.auth.state();
         const profiles = ctx.auth.profiles();
         const lines = describeAuth(state);
-        if (profiles.length > 0) lines.push(`Stored profiles: ${profiles.join(', ')} (select one with GSC_PROFILE)`);
+        if (profiles.length > 0) lines.push(`Stored profiles: ${profiles.join(', ')} (pass one as "account" to a tool; GSC_PROFILE sets the default)`);
         return ok(lines.join('\n'), { ...state, profiles });
       },
     }),
@@ -85,8 +86,9 @@ export function systemTools(registered: () => string[]): ToolDef[] {
       name: 'auth_login',
       title: 'Sign in with Google',
       description:
-        'Starts the Google sign-in flow in the browser on the machine running this server and stores the result for the current profile. Use when auth_status reports no sign-in, or to re-grant access after enabling write tools.',
+        'Starts the Google sign-in flow in the browser on the machine running this server and stores the result for the current profile. Use when auth_status reports no sign-in, or to re-grant access after enabling write tools. Pass a new account name to add another Google account next to the existing ones.',
       tier: 'read',
+      account: true,
       input: {},
       handler: async (_args, ctx: Ctx) => {
         const before = await ctx.auth.state();
@@ -99,7 +101,7 @@ export function systemTools(registered: () => string[]): ToolDef[] {
         done.catch(() => undefined);
         return ok(
           [
-            'Sign-in started. A browser window should have opened on the machine running this server.',
+            `Sign-in started for the account "${ctx.config.profile}". A browser window should have opened on the machine running this server.`,
             'If it did not, ask the person to open this link on that machine (it redirects to 127.0.0.1 there):',
             url,
             '',

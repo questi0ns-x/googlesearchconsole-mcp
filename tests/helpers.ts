@@ -56,7 +56,7 @@ export function route(method: string, urlPart: string, respond: FakeRoute['respo
   };
 }
 
-export function fakeAuth(overrides: Partial<AuthState> = {}): AuthProvider {
+export function fakeAuth(overrides: Partial<AuthState> = {}, stored?: string[]): AuthProvider {
   const state: AuthState = {
     mode: 'oauth',
     profile: 'default',
@@ -66,10 +66,10 @@ export function fakeAuth(overrides: Partial<AuthState> = {}): AuthProvider {
   };
   return {
     state: async () => state,
-    accessToken: async () => 'test-access-token',
+    accessToken: async () => (state.profile === 'default' ? 'test-access-token' : `test-access-token-${state.profile}`),
     login: async () => state,
     beginLogin: async () => ({ url: 'https://accounts.google.com/o/oauth2/v2/auth?fake=1', done: new Promise<AuthState>(() => undefined) }),
-    profiles: () => [state.profile],
+    profiles: () => stored ?? [state.profile],
   };
 }
 
@@ -98,6 +98,8 @@ export interface TestCtxOptions {
   /** DNS records as `${host} ${TYPE}`. */
   dns?: Record<string, unknown[]>;
   tls?: Record<string, TlsInfo | Error>;
+  /** Stored Google accounts. Each gets its own fake sign-in and access token. */
+  profiles?: string[];
 }
 
 export function fakeNet(opts: Pick<TestCtxOptions, 'hosts' | 'dns' | 'tls'> = {}): Net {
@@ -121,7 +123,8 @@ export function testCtx(opts: TestCtxOptions = {}): TestCtx {
   const fetch = fakeFetch(opts.routes ?? []);
   const ctx = createCtx(config, {
     store: new Store(':memory:'),
-    auth: fakeAuth({ canWrite: config.allowWrite, ...opts.auth }),
+    auth: fakeAuth({ canWrite: config.allowWrite, ...opts.auth }, opts.profiles),
+    authFor: (profile) => fakeAuth({ canWrite: config.allowWrite, ...opts.auth, profile }, opts.profiles),
     fetch,
     net: fakeNet(opts),
     now: () => opts.now ?? new Date('2026-12-23T20:00:00Z'),

@@ -20,6 +20,8 @@ export interface ToolDef<S extends z.ZodRawShape = z.ZodRawShape> {
   tier: Tier;
   /** Changes this server's own database (never Google data). Reported to clients as not read-only. */
   localWrite?: boolean;
+  /** Takes the `account` argument even though it has no `site`. Tools with a `site` always take it. */
+  account?: boolean;
   input: S;
   handler(args: z.infer<z.ZodObject<S>>, ctx: Ctx): Promise<ToolResult>;
 }
