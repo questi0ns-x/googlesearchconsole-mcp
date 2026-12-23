@@ -1,0 +1,37 @@
+import path from 'node:path';
+import type { Config } from './config.js';
+import { createAuth, type AuthProvider } from './google/auth.js';
+import { GscClient } from './google/client.js';
+import { Store } from './store.js';
+
+/** Everything a tool may touch. Tools never read process.env themselves. */
+export interface Ctx {
+  config: Config;
+  store: Store;
+  auth: AuthProvider;
+  client: GscClient;
+  /** For non-Google requests (sitemaps, site checks). */
+  fetch: typeof fetch;
+  now: () => Date;
+}
+
+export interface CtxDeps {
+  store?: Store;
+  auth?: AuthProvider;
+  fetch?: typeof fetch;
+  now?: () => Date;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+export function createCtx(config: Config, deps: CtxDeps = {}): Ctx {
+  const doFetch = deps.fetch ?? fetch;
+  const auth = deps.auth ?? createAuth(config, { fetch: doFetch });
+  return {
+    config,
+    store: deps.store ?? new Store(path.join(config.home, 'data.sqlite')),
+    auth,
+    client: new GscClient({ auth, fetch: doFetch, sleep: deps.sleep }),
+    fetch: doFetch,
+    now: deps.now ?? (() => new Date()),
+  };
+}

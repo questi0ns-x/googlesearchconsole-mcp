@@ -78,3 +78,55 @@ export async function caught(promise: Promise<unknown>): Promise<any> {
   }
   throw new Error('expected the promise to reject, but it resolved');
 }
+
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { createCtx, type Ctx } from '../src/context.js';
+import { createServer } from '../src/server.js';
+import { Store } from '../src/store.js';
+import type { ToolDef } from '../src/tools/types.js';
+
+export interface TestCtxOptions {
+  env?: Record<string, string>;
+  routes?: FakeRoute[];
+  auth?: Partial<AuthState>;
+  now?: Date;
+}
+
+/** A context wired to an in-memory store, fake auth and a fake fetch. */
+export function testCtx(opts: TestCtxOptions = {}): Ctx & { fetch: ReturnType<typeof fakeFetch> } {
+  const config = testConfig(opts.env);
+  const fetch = fakeFetch(opts.routes ?? []);
+  const ctx = createCtx(config, {
+    store: new Store(':memory:'),
+    auth: fakeAuth({ canWrite: config.allowWrite, ...opts.auth }),
+    fetch,
+    now: () => opts.now ?? new Date('2026-12-23T20:00:00Z'),
+    sleep: async () => undefined,
+  });
+  return ctx as Ctx & { fetch: ReturnType<typeof fakeFetch> };
+}
+
+/** Connects an MCP client to a server built from the context. */
+export async function connect(ctx: Ctx, tools?: ToolDef[]): Promise<Client> {
+  const server = createServer(ctx, tools);
+  const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: 'test-client', version: '0.0.0' });
+  await Promise.all([server.connect(serverSide), client.connect(clientSide)]);
+  return client;
+}
+
+/** Calls a tool and returns its text plus the error flag. */
+export async function call(
+  client: Client,
+  name: string,
+  args: Record<string, unknown> = {},
+): Promise<{ text: string; isError: boolean; data: unknown }> {
+  const res = (await client.callTool({ name, arguments: args })) as {
+    content?: Array<{ type: string; text?: string }>;
+    isError?: boolean;
+    structuredContent?: unknown;
+  };
+  const text = (res.content ?? []).map((c) => c.text ?? '').join('\n');
+  return { text, isError: res.isError === true, data: res.structuredContent };
+}

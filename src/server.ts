@@ -1,0 +1,61 @@
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { tierAllowed, type Tier } from './config.js';
+import type { Ctx } from './context.js';
+import { fail } from './format.js';
+import { systemTools } from './tools/system.js';
+import type { ToolDef, ToolResult } from './tools/types.js';
+import { VERSION } from './version.js';
+
+const INSTRUCTIONS =
+  'Google Search Console access. Start with list_sites to get exact property identifiers (domain properties look like "sc-domain:example.com"). Dates are in Pacific Time and the most recent days are provisional. Write and destructive tools only exist when the operator enabled them; get_capabilities explains what is on.';
+
+function annotations(tier: Tier) {
+  if (tier === 'read') return { readOnlyHint: true, openWorldHint: true };
+  if (tier === 'write') return { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true };
+  return { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true };
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Tool groups other than the system tools. Each task appends its group here. */
+export const featureTools: ToolDef[] = [];
+
+/** Every tool the server knows about, before tier filtering. */
+export const allTools: ToolDef[] = [...systemTools(() => []), ...featureTools];
+
+export function createServer(ctx: Ctx, tools?: ToolDef[]): McpServer {
+  const server = new McpServer({ name: 'googlesearchconsole-mcp', version: VERSION }, { instructions: INSTRUCTIONS });
+
+  const registered: string[] = [];
+  const candidates = tools ?? [...systemTools(() => registered), ...featureTools];
+
+  for (const tool of candidates) {
+    if (!tierAllowed(ctx.config, tool.tier)) continue;
+    registered.push(tool.name);
+    server.registerTool(
+      tool.name,
+      {
+        title: tool.title,
+        description: tool.description,
+        inputSchema: tool.input,
+        annotations: { title: tool.title, ...annotations(tool.tier) },
+      },
+      async (args: Record<string, unknown>) => {
+        let result: ToolResult;
+        try {
+          result = await tool.handler(args as never, ctx);
+        } catch (err) {
+          result = fail(err);
+        }
+        return {
+          content: [{ type: 'text' as const, text: result.text }],
+          ...(result.isError ? { isError: true } : {}),
+          ...(isPlainObject(result.data) ? { structuredContent: result.data } : {}),
+        };
+      },
+    );
+  }
+  return server;
+}
