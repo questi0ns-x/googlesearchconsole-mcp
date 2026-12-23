@@ -32,6 +32,8 @@ Options:
   GSC_ALLOW_DESTRUCTIVE=1      Also enable delete_sitemap, add_site, delete_site
   GSC_PROFILE                  Named Google account to use (default: "default")
   GSC_DATA_STATE               "all" (default, includes fresh data) or "final"
+  GSC_ALLOW_PRIVATE_HOSTS=1    Let site checks reach private and loopback addresses
+  PAGESPEED_API_KEY            Optional key for a higher PageSpeed Insights quota
   GSC_MCP_HOME                 Where tokens and the local database live
 `;
 

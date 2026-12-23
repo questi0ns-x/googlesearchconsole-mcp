@@ -4,7 +4,7 @@ An open-source [MCP](https://modelcontextprotocol.io) server that connects any A
 
 It runs on your machine with your own Google credentials. There are no usage quotas beyond Google's own, and your data and tokens never leave your computer.
 
-> **Status:** phases 1 to 3 of 7. Core, analysis and index monitoring work. Site checks, notes and playbooks are on the [roadmap](#roadmap).
+> **Status:** phases 1 to 4 of 7. Core, analysis, index monitoring and site checks work. Notes, playbooks and the HTTP transport are on the [roadmap](#roadmap).
 
 ## Tools
 
@@ -24,6 +24,12 @@ It runs on your machine with your own Google credentials. There are no usage quo
 | `index_report` | The Page indexing report Google has no API for: indexed and not indexed, every reason with examples, canonical conflicts, pages that entered or left the index | read |
 | `index_watch_stop` | Stop monitoring; optionally delete the saved results | read (local data) |
 | `sitemap_urls` | Download a sitemap or sitemap index and list its URLs and format problems (no sign-in needed) | read |
+| `check_page` | Live indexing signals of a URL: status, redirects, noindex (meta and header), canonical, title, description, hreflang, structured data | read |
+| `check_robots` | Test paths against robots.txt with Google's matching rules | read |
+| `check_redirects` | Every hop of a redirect, plus whether http/https and www/non-www end at one URL | read |
+| `check_dns` | DNS records, and whether the Google verification record is present | read |
+| `check_tls` | Certificate trust, coverage and expiry | read |
+| `page_speed` | Real-user Core Web Vitals and the Lighthouse lab score | read |
 | `list_sitemaps` | Submitted sitemaps with status, errors, warnings and URL counts | read |
 | `get_sitemap` | Details of one sitemap | read |
 | `get_capabilities` | What is enabled, which account is signed in, today's inspection quota | read |
@@ -119,6 +125,8 @@ Then ask your AI: *"List my Search Console properties."*
 | `GSC_ALLOW_DESTRUCTIVE` | off | `1` also enables `delete_sitemap`, `add_site`, `delete_site` |
 | `GSC_PROFILE` | `default` | Which stored Google sign-in to use. Run `gsc-mcp auth --profile name` to add one |
 | `GSC_DATA_STATE` | `all` | `all` includes the latest provisional days; `final` only settled data |
+| `GSC_ALLOW_PRIVATE_HOSTS` | off | Let site checks reach private and loopback addresses |
+| `PAGESPEED_API_KEY` | – | Optional key for a higher PageSpeed Insights quota |
 | `GSC_MCP_HOME` | see below | Directory for tokens and the local database |
 
 Config directory: `%LOCALAPPDATA%\gsc-mcp` on Windows, `$XDG_CONFIG_HOME/gsc-mcp` or `~/.config/gsc-mcp` elsewhere.
@@ -136,6 +144,10 @@ A service account takes precedence over a stored OAuth sign-in when both are con
 - **Secrets stay local.** Tokens are stored with owner-only permissions and never appear in tool output or logs.
 
 After enabling write access, run `gsc-mcp auth` again so Google grants the wider scope.
+
+## Site checks and private networks
+
+The `check_*` tools and `sitemap_urls` fetch hosts the AI chooses. To stop a model from using the server to probe your internal network, they refuse `localhost`, private, link-local and other non-public addresses, and re-check every redirect. Set `GSC_ALLOW_PRIVATE_HOSTS=1` to test a staging site on a private address. `PAGESPEED_API_KEY` is optional and raises the PageSpeed Insights quota.
 
 ## Index Watch
 
@@ -174,7 +186,7 @@ Limits set by Google: 2,000 URL inspections per property per day, 25,000 rows pe
 1. **Core** — properties, performance, URL inspection, sitemaps, guarded writes. *Done.*
 2. **Analysis** — period comparison, striking-distance queries, low-CTR queries, cannibalisation, content decay, AI performance, traffic-drop diagnosis. *Done.*
 3. **Index Watch** — `index_report`, `inspect_urls`, `sitemap_urls`. *Done.*
-4. **Site checks** — DNS, redirects, robots.txt, TLS, on-page checks, PageSpeed and Core Web Vitals.
+4. **Site checks** — DNS, redirects, robots.txt, TLS, on-page checks, PageSpeed and Core Web Vitals. *Done.*
 5. **Memory and playbooks** — per-property notes and SEO playbooks as MCP prompts.
 6. **Remote and packaging** — Streamable HTTP transport, interactive charts, npm and `.mcpb` packages.
 7. **Optional** — keyword, SERP and backlink data through a provider key you supply.
