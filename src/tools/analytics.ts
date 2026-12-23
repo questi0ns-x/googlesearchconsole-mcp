@@ -197,7 +197,8 @@ export async function runAnalytics(q: AnalyticsQuery, ctx: Ctx): Promise<Analyti
         clicks: r.clicks ?? 0,
         impressions: r.impressions ?? 0,
         ctr: r.ctr ?? 0,
-        position: typeof r.position === 'number' ? r.position : null,
+        // Google sends position 0 for rows with no impressions; that is "no position", not rank 0.
+        position: typeof r.position === 'number' && (r.impressions ?? 0) > 0 ? r.position : null,
       });
     }
     result.aggregation ??= res?.responseAggregationType;
@@ -353,7 +354,9 @@ export const analyticsTools: ToolDef[] = [
       if (args.format === 'json') return ok(JSON.stringify(data), data);
 
       const total =
-        args.dimensions.length === 0
+        args.dimensions.length === 0 && impressions === 0
+          ? 'Total: no impressions in this range.'
+          : args.dimensions.length === 0
           ? `Total: ${int(clicks)} clicks, ${int(impressions)} impressions, CTR ${pct(result.rows[0]!.ctr)}${result.rows[0]!.position === null ? '' : `, average position ${result.rows[0]!.position.toFixed(1)}`}`
           : `Listed rows: ${int(clicks)} clicks, ${int(impressions)} impressions across ${int(result.rows.length)} rows`;
       const body =

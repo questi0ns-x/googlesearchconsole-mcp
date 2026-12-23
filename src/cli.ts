@@ -84,7 +84,9 @@ async function main(): Promise<number> {
 
 main().then(
   (code) => {
-    if (code >= 0) process.exit(code);
+    // Set the code and let Node exit on its own: process.exit() here can
+    // race with handles that are still closing (seen on Windows after sign-in).
+    if (code >= 0) process.exitCode = code;
   },
   (e: unknown) => {
     if (e instanceof GscError) err(e.action ? `${e.message}\n${e.action}` : e.message);

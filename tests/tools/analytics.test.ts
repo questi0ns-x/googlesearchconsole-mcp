@@ -277,3 +277,18 @@ describe('provisional data without metadata', () => {
     expect(settled.text).not.toMatch(/provisional/);
   });
 });
+
+describe('rows without impressions', () => {
+  it('shows no position instead of 0.0', async () => {
+    const ctx = testCtx({ routes: [sitesRoute, queryRoute(() => ({ rows: [row(['2026-12-20'], 0, 0, 0)] }))], now: NOW });
+    const res = await call(await connect(ctx), 'search_analytics', { site: 'example.com', dimensions: ['date'] });
+    expect(res.text).toContain('| 2026-12-20 | 0 | 0 | 0.00% | – |');
+  });
+
+  it('says there were no impressions for an empty total', async () => {
+    const ctx = testCtx({ routes: [sitesRoute, queryRoute(() => ({ rows: [row([], 0, 0, 0)] }))], now: NOW });
+    const res = await call(await connect(ctx), 'search_analytics', { site: 'example.com', dimensions: [] });
+    expect(res.text).not.toContain('position 0.0');
+    expect(res.text).toMatch(/no impressions/i);
+  });
+});
