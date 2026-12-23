@@ -2,6 +2,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { tierAllowed, type Tier } from './config.js';
 import type { Ctx } from './context.js';
 import { fail } from './format.js';
+import { aiTools } from './tools/ai.js';
 import { analyticsTools } from './tools/analytics.js';
 import { compareTools } from './tools/compare.js';
 import { insightsTools } from './tools/insights.js';
@@ -28,7 +29,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 /** Tool groups other than the system tools. Each task appends its group here. */
-export const featureTools: ToolDef[] = [...sitesTools, ...analyticsTools, ...compareTools, ...insightsTools, ...inspectionTools, ...sitemapsTools];
+export const featureTools: ToolDef[] = [...sitesTools, ...analyticsTools, ...compareTools, ...insightsTools, ...aiTools, ...inspectionTools, ...sitemapsTools];
 
 /** Every tool the server knows about, before tier filtering. */
 export const allTools: ToolDef[] = [...systemTools(() => []), ...featureTools];
