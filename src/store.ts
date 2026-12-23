@@ -85,6 +85,10 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX watch_history_url ON watch_history (site, url, ts);
   `,
+  `
+  CREATE TABLE notes (id INTEGER PRIMARY KEY AUTOINCREMENT, site TEXT NOT NULL, ts TEXT NOT NULL, text TEXT NOT NULL);
+  CREATE INDEX notes_site ON notes (site, id);
+  `,
 ];
 
 type Param = string | number | null;

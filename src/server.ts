@@ -1,10 +1,14 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { z } from 'zod';
 import { tierAllowed, type Tier } from './config.js';
 import type { Ctx } from './context.js';
 import { fail } from './format.js';
+import { GUIDES, promptText } from './guides/index.js';
 import { aiTools } from './tools/ai.js';
 import { analyticsTools } from './tools/analytics.js';
 import { checkTools } from './tools/checks.js';
+import { guideTools } from './tools/guides.js';
+import { notesTools } from './tools/notes.js';
 import { compareTools } from './tools/compare.js';
 import { insightsTools } from './tools/insights.js';
 import { dropTools } from './tools/drop.js';
@@ -18,7 +22,7 @@ import type { ToolDef, ToolResult } from './tools/types.js';
 import { VERSION } from './version.js';
 
 const INSTRUCTIONS =
-  'Google Search Console access. Start with list_sites to get exact property identifiers (domain properties look like "sc-domain:example.com"). Dates are in Pacific Time and the most recent days are provisional. Write and destructive tools only exist when the operator enabled them; get_capabilities explains what is on.';
+  'Google Search Console access. Start with list_sites to get exact property identifiers (domain properties look like "sc-domain:example.com"). Dates are in Pacific Time and the most recent days are provisional. Write and destructive tools only exist when the operator enabled them; get_capabilities explains what is on. Before analysing a property, read its saved context with list_notes. For multi-step work (audits, reports, explaining a drop) read the matching playbook with list_skills and read_skill.';
 
 const PROMPT_TIMEOUT_MS = 10 * 60 * 1000;
 
@@ -34,7 +38,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 /** Tool groups other than the system tools. Each task appends its group here. */
-export const featureTools: ToolDef[] = [...sitesTools, ...analyticsTools, ...compareTools, ...insightsTools, ...aiTools, ...dropTools, ...inspectionTools, ...sitemapsTools, ...sitemapUrlsTools, ...watchTools, ...checkTools];
+export const featureTools: ToolDef[] = [...sitesTools, ...analyticsTools, ...compareTools, ...insightsTools, ...aiTools, ...dropTools, ...inspectionTools, ...sitemapsTools, ...sitemapUrlsTools, ...watchTools, ...checkTools, ...notesTools, ...guideTools];
 
 /** Every tool the server knows about, before tier filtering. */
 export const allTools: ToolDef[] = [...systemTools(() => []), ...featureTools];
@@ -86,6 +90,24 @@ export function createServer(ctx: Ctx, tools?: ToolDef[]): McpServer {
           ...(isPlainObject(result.data) ? { structuredContent: result.data } : {}),
         };
       },
+    );
+  }
+
+  for (const guide of GUIDES) {
+    server.registerPrompt(
+      guide.name,
+      {
+        title: guide.title,
+        description: guide.description,
+        argsSchema: { site: z.string().optional().describe('Property to work on, e.g. "sc-domain:example.com".') },
+      },
+      ({ site }) => ({ messages: [{ role: 'user' as const, content: { type: 'text' as const, text: promptText(guide, site) } }] }),
+    );
+    server.registerResource(
+      guide.name,
+      `gsc-guide://${guide.name}`,
+      { title: guide.title, description: guide.description, mimeType: 'text/markdown' },
+      (uri) => ({ contents: [{ uri: uri.href, mimeType: 'text/markdown', text: guide.body }] }),
     );
   }
   return server;

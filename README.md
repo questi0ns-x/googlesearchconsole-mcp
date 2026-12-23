@@ -4,7 +4,7 @@ An open-source [MCP](https://modelcontextprotocol.io) server that connects any A
 
 It runs on your machine with your own Google credentials. There are no usage quotas beyond Google's own, and your data and tokens never leave your computer.
 
-> **Status:** phases 1 to 4 of 7. Core, analysis, index monitoring and site checks work. Notes, playbooks and the HTTP transport are on the [roadmap](#roadmap).
+> **Status:** phases 1 to 5 of 7. Core, analysis, index monitoring, site checks, notes and playbooks work. The HTTP transport is on the [roadmap](#roadmap).
 
 ## Tools
 
@@ -30,6 +30,8 @@ It runs on your machine with your own Google credentials. There are no usage quo
 | `check_dns` | DNS records, and whether the Google verification record is present | read |
 | `check_tls` | Certificate trust, coverage and expiry | read |
 | `page_speed` | Real-user Core Web Vitals and the Lighthouse lab score | read |
+| `add_note`, `list_notes`, `delete_note` | Context per property that survives between conversations: brand terms, migration dates, decisions | read (local data) |
+| `list_skills`, `read_skill` | Ten SEO playbooks, also offered as MCP prompts and resources | read |
 | `list_sitemaps` | Submitted sitemaps with status, errors, warnings and URL counts | read |
 | `get_sitemap` | Details of one sitemap | read |
 | `get_capabilities` | What is enabled, which account is signed in, today's inspection quota | read |
@@ -145,6 +147,14 @@ A service account takes precedence over a stored OAuth sign-in when both are con
 
 After enabling write access, run `gsc-mcp auth` again so Google grants the wider scope.
 
+## Playbooks
+
+Ten step-by-step SEO procedures ship with the server. Each says which tools to call, in what order, and what to deliver: `striking-distance`, `cannibalization`, `low-ctr`, `content-decay`, `indexing-audit`, `weekly-report`, `migration-check`, `technical-audit`, `ai-performance`, `monthly-losses`.
+
+Clients that support MCP prompts show them as slash commands or a prompt menu; clients that support resources can attach `gsc-guide://<name>`; any client can ask the model to call `read_skill`.
+
+Notes (`add_note`) are plain text in the local database. The server refuses text that looks like a token or key.
+
 ## Site checks and private networks
 
 The `check_*` tools and `sitemap_urls` fetch hosts the AI chooses. To stop a model from using the server to probe your internal network, they refuse `localhost`, private, link-local and other non-public addresses, and re-check every redirect. Set `GSC_ALLOW_PRIVATE_HOSTS=1` to test a staging site on a private address. `PAGESPEED_API_KEY` is optional and raises the PageSpeed Insights quota.
@@ -187,7 +197,7 @@ Limits set by Google: 2,000 URL inspections per property per day, 25,000 rows pe
 2. **Analysis** — period comparison, striking-distance queries, low-CTR queries, cannibalisation, content decay, AI performance, traffic-drop diagnosis. *Done.*
 3. **Index Watch** — `index_report`, `inspect_urls`, `sitemap_urls`. *Done.*
 4. **Site checks** — DNS, redirects, robots.txt, TLS, on-page checks, PageSpeed and Core Web Vitals. *Done.*
-5. **Memory and playbooks** — per-property notes and SEO playbooks as MCP prompts.
+5. **Memory and playbooks** — per-property notes and SEO playbooks as MCP prompts. *Done.*
 6. **Remote and packaging** — Streamable HTTP transport, interactive charts, npm and `.mcpb` packages.
 7. **Optional** — keyword, SERP and backlink data through a provider key you supply.
 
