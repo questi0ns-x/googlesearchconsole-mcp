@@ -10,6 +10,7 @@ import { analyticsTools } from './tools/analytics.js';
 import { chartTools } from './tools/chart.js';
 import { checkTools } from './tools/checks.js';
 import { guideTools } from './tools/guides.js';
+import { allKeywordTools, keywordTools } from './tools/keywords.js';
 import { notesTools } from './tools/notes.js';
 import { compareTools } from './tools/compare.js';
 import { insightsTools } from './tools/insights.js';
@@ -43,7 +44,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 export const featureTools: ToolDef[] = [...sitesTools, ...analyticsTools, ...compareTools, ...chartTools, ...insightsTools, ...aiTools, ...dropTools, ...inspectionTools, ...sitemapsTools, ...sitemapUrlsTools, ...watchTools, ...checkTools, ...notesTools, ...guideTools];
 
 /** Every tool the server knows about, before tier filtering. */
-export const allTools: ToolDef[] = [...systemTools(() => []), ...featureTools];
+export const allTools: ToolDef[] = [...systemTools(() => []), ...featureTools, ...allKeywordTools];
 
 export function createServer(ctx: Ctx, tools?: ToolDef[]): McpServer {
   const server = new McpServer({ name: 'googlesearchconsole-mcp', version: VERSION }, { instructions: INSTRUCTIONS });
@@ -66,7 +67,7 @@ export function createServer(ctx: Ctx, tools?: ToolDef[]): McpServer {
   };
 
   const registered: string[] = [];
-  const candidates = tools ?? [...systemTools(() => registered), ...featureTools];
+  const candidates = tools ?? [...systemTools(() => registered), ...featureTools, ...keywordTools(ctx.config)];
 
   for (const tool of candidates) {
     if (!tierAllowed(ctx.config, tool.tier)) continue;

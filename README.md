@@ -1,10 +1,10 @@
 # googlesearchconsole-mcp
 
-An open-source [MCP](https://modelcontextprotocol.io) server that connects any AI client — Claude Desktop, Claude Code, Cursor and others — to Google Search Console.
+An open-source [MCP](https://modelcontextprotocol.io) server that connects any AI client — Claude Desktop, Claude Code, Cursor, VS Code, Windsurf and anything else that speaks MCP over stdio or HTTP — to Google Search Console.
 
 It runs on your machine with your own Google credentials. There are no usage quotas beyond Google's own, and your data and tokens never leave your computer.
 
-> **Status:** phases 1 to 5 of 7. Core, analysis, index monitoring, site checks, notes and playbooks work. The HTTP transport is on the [roadmap](#roadmap).
+> **Status:** all seven planned phases are implemented and covered by an offline test suite. The DataForSEO tools are written against the provider's v3 documentation and have not been run against a live account.
 
 ## Tools
 
@@ -14,6 +14,7 @@ It runs on your machine with your own Google credentials. There are no usage quo
 | `get_site` | Details of one property | read |
 | `search_analytics` | Clicks, impressions, CTR and position by query, page, country, device, date, hour or search appearance. Regex and brand/non-brand filters, every search type, AI Overviews + AI Mode scope, automatic paging, client-side sorting | read |
 | `compare_periods` | Two date ranges side by side: totals, an exact split of the click change into impressions versus CTR, and the pages, queries, countries or devices that moved most, including new and lost ones | read |
+| `search_chart` | A metric over time by day, week or month, as a text chart plus the series as data | read |
 | `search_insights` | Striking-distance queries, queries with a CTR far below the site's own average, cannibalisation, rising and falling pages, content decay, content gap candidates — each with its evidence | read |
 | `ai_performance` | Clicks and impressions from AI Overviews and AI Mode against the previous period, by page, country, device or day | read |
 | `diagnose_traffic_drop` | Size of a drop, impressions versus CTR, the day it started, what lost the most and its share of the loss, index status of the worst pages, and a reading of the likely cause | read |
@@ -32,10 +33,12 @@ It runs on your machine with your own Google credentials. There are no usage quo
 | `page_speed` | Real-user Core Web Vitals and the Lighthouse lab score | read |
 | `add_note`, `list_notes`, `delete_note` | Context per property that survives between conversations: brand terms, migration dates, decisions | read (local data) |
 | `list_skills`, `read_skill` | Ten SEO playbooks, also offered as MCP prompts and resources | read |
+| `keyword_ideas` | Google autocomplete suggestions for a keyword, free; optional volumes from the provider | read |
+| `keyword_data`, `serp_results`, `domain_keywords`, `backlinks_overview` | Search volumes, live results, a domain's rankings and backlink counts. Only present with DataForSEO credentials (paid) | read |
 | `list_sitemaps` | Submitted sitemaps with status, errors, warnings and URL counts | read |
 | `get_sitemap` | Details of one sitemap | read |
 | `get_capabilities` | What is enabled, which account is signed in, today's inspection quota | read |
-| `auth_status`, `auth_login` | Check or start the Google sign-in | read |
+| `auth_status`, `auth_login` | Check or start the Google sign-in, also for a second account | read |
 | `submit_sitemap` | Submit or re-submit a sitemap | write |
 | `delete_sitemap` | Remove a sitemap submission | destructive |
 | `add_site` | Add a property (unverified until you verify it) | destructive |
@@ -87,6 +90,8 @@ A browser window opens for Google's consent screen. The resulting token is store
 
 ### 3. Add the server to your AI client
 
+Every client below starts the same command; only where you write it changes.
+
 **Claude Code**
 
 ```bash
@@ -95,7 +100,7 @@ claude mcp add search-console \
   -- npx -y github:questi0ns-x/googlesearchconsole-mcp
 ```
 
-**Claude Desktop** (`claude_desktop_config.json`) and **Cursor** (`~/.cursor/mcp.json`)
+**Claude Desktop** (`claude_desktop_config.json`), **Cursor** (`~/.cursor/mcp.json`), **Windsurf** (`~/.codeium/windsurf/mcp_config.json`)
 
 ```json
 {
@@ -111,9 +116,42 @@ claude mcp add search-console \
 }
 ```
 
+**VS Code** (`.vscode/mcp.json`) uses the same block under the key `servers` instead of `mcpServers`.
+
+**Claude Desktop, one file.** Clone the repository, run `npm install && npm run mcpb`, and open the resulting `googlesearchconsole-mcp.mcpb`. The installer asks for the credential file and the permission switches.
+
+**Any other client** that can start a local MCP server: command `npx`, arguments `-y github:questi0ns-x/googlesearchconsole-mcp`, plus the environment variables. For clients that only connect to a URL, see [HTTP mode](#http-mode).
+
 With a service account, replace the variable with `GSC_SERVICE_ACCOUNT_FILE` and skip step 2.
 
 Then ask your AI: *"List my Search Console properties."*
+
+## Several Google accounts
+
+Sign in to each account under its own name:
+
+```bash
+gsc-mcp auth                    # the default account
+gsc-mcp auth --profile agency   # a second one
+```
+
+`list_sites` then shows the properties of every account and which account each belongs to. Tools that work on a property take an `account` argument (`account: "agency"`); without it they use the default account (`GSC_PROFILE`). The AI can also add an account itself with `auth_login`.
+
+## HTTP mode
+
+For clients that connect to a URL instead of starting a program:
+
+```bash
+export GSC_MCP_HTTP_TOKEN=$(node -e "console.log(require('crypto').randomBytes(32).toString('hex'))")
+gsc-mcp --http --port 8787
+```
+
+The server answers at `http://127.0.0.1:8787/mcp` (Streamable HTTP). Every request must carry `Authorization: Bearer <token>`; the server refuses to start without a token of at least 16 characters.
+
+- It listens on `127.0.0.1` only unless you pass `--host`. There is no TLS: to reach it from another machine, put an HTTPS reverse proxy in front.
+- Anyone with the token can do everything the server is allowed to do with your Search Console account. Keep write tiers off unless you need them.
+- Requests whose `Host` or `Origin` header is not this machine are refused, so a web page cannot reach the server through your browser.
+- Each request is independent (no sessions). Confirmation prompts are not available over HTTP; deletions rely on the `confirm` argument.
 
 ## Environment variables
 
@@ -125,10 +163,12 @@ Then ask your AI: *"List my Search Console properties."*
 | `GSC_SERVICE_ACCOUNT_JSON` | – | The same key, inline (wins over the file) |
 | `GSC_ALLOW_WRITE` | off | `1` enables `submit_sitemap` and requests write access from Google |
 | `GSC_ALLOW_DESTRUCTIVE` | off | `1` also enables `delete_sitemap`, `add_site`, `delete_site` |
-| `GSC_PROFILE` | `default` | Which stored Google sign-in to use. Run `gsc-mcp auth --profile name` to add one |
+| `GSC_PROFILE` | `default` | Which stored Google sign-in is the default. Run `gsc-mcp auth --profile name` to add one |
 | `GSC_DATA_STATE` | `all` | `all` includes the latest provisional days; `final` only settled data |
 | `GSC_ALLOW_PRIVATE_HOSTS` | off | Let site checks reach private and loopback addresses |
 | `PAGESPEED_API_KEY` | – | Optional key for a higher PageSpeed Insights quota |
+| `GSC_MCP_HTTP_TOKEN` | – | Secret for [HTTP mode](#http-mode); required there |
+| `DATAFORSEO_LOGIN`, `DATAFORSEO_PASSWORD` | – | Optional paid provider for [keyword data](#keyword-data) |
 | `GSC_MCP_HOME` | see below | Directory for tokens and the local database |
 
 Config directory: `%LOCALAPPDATA%\gsc-mcp` on Windows, `$XDG_CONFIG_HOME/gsc-mcp` or `~/.config/gsc-mcp` elsewhere.
@@ -144,6 +184,7 @@ A service account takes precedence over a stored OAuth sign-in when both are con
 - **Audit log.** Every write attempt — previewed, blocked, done or failed — is recorded in the local database.
 - **Scopes are never widened silently.** If you enable write tools after signing in read-only, they fail with the exact step to re-authorise, and read tools keep working.
 - **Secrets stay local.** Tokens are stored with owner-only permissions and never appear in tool output or logs.
+- **No probing of your network.** Tools that fetch a host the AI chose refuse private and loopback addresses (see below).
 
 After enabling write access, run `gsc-mcp auth` again so Google grants the wider scope.
 
@@ -158,6 +199,17 @@ Notes (`add_note`) are plain text in the local database. The server refuses text
 ## Site checks and private networks
 
 The `check_*` tools and `sitemap_urls` fetch hosts the AI chooses. To stop a model from using the server to probe your internal network, they refuse `localhost`, private, link-local and other non-public addresses, and re-check every redirect. Set `GSC_ALLOW_PRIVATE_HOSTS=1` to test a staging site on a private address. `PAGESPEED_API_KEY` is optional and raises the PageSpeed Insights quota.
+
+Known limit: the address is checked when the name is resolved, just before the request, and not pinned for the connection itself. A hostile DNS server that changes its answer in between could still point a request at a private address. Do not rely on this check as the only barrier on a machine that holds sensitive internal services.
+
+`check_page` reads the HTML the server sends. It does not run JavaScript, so tags a page adds in the browser are not seen.
+
+## Keyword data
+
+Search Console only knows the queries your site already appeared for. Two additions cover the rest:
+
+- `keyword_ideas` is free: it lists Google's autocomplete suggestions for a keyword. No volumes, and the endpoint is unofficial, so it can change or throttle.
+- With `DATAFORSEO_LOGIN` and `DATAFORSEO_PASSWORD` set ([DataForSEO](https://dataforseo.com/) API credentials, a paid service billed per request), four more tools appear: `keyword_data`, `serp_results`, `domain_keywords` and `backlinks_overview`. Every answer states what the request cost and which figures are third-party estimates. Without the credentials these tools are not shown to the AI at all.
 
 ## Index Watch
 
@@ -187,19 +239,15 @@ On Windows, create a daily Task Scheduler task that runs the same command. Add `
 
 ## What the Search Console API cannot do
 
-Google's public API covers properties, sitemaps, search performance and URL inspection. It has **no** endpoint for requesting indexing of ordinary pages, URL removals, disavowing links, managing users, the links report, or the Page indexing report. This server does not pretend otherwise. The Page indexing report will be rebuilt from URL inspections in phase 3.
+Google's public API covers properties, sitemaps, search performance and URL inspection. It has **no** endpoint for requesting indexing of ordinary pages, URL removals, disavowing links, managing users, the links report, or the Page indexing report. This server does not pretend otherwise. The Page indexing report is rebuilt from URL inspections by [Index Watch](#index-watch); backlink counts are only available from a third party (see [Keyword data](#keyword-data)).
 
 Limits set by Google: 2,000 URL inspections per property per day, 25,000 rows per performance request, 16 months of history. AI Overviews and AI Mode data starts on 2026-05-18 and has no queries or positions; brand/non-brand data starts on 2026-02-21.
 
 ## Roadmap
 
-1. **Core** — properties, performance, URL inspection, sitemaps, guarded writes. *Done.*
-2. **Analysis** — period comparison, striking-distance queries, low-CTR queries, cannibalisation, content decay, AI performance, traffic-drop diagnosis. *Done.*
-3. **Index Watch** — `index_report`, `inspect_urls`, `sitemap_urls`. *Done.*
-4. **Site checks** — DNS, redirects, robots.txt, TLS, on-page checks, PageSpeed and Core Web Vitals. *Done.*
-5. **Memory and playbooks** — per-property notes and SEO playbooks as MCP prompts. *Done.*
-6. **Remote and packaging** — Streamable HTTP transport, interactive charts, npm and `.mcpb` packages.
-7. **Optional** — keyword, SERP and backlink data through a provider key you supply.
+All seven planned phases are done: core; analysis; Index Watch; site checks; notes and playbooks; several accounts, HTTP mode, charts and packaging; optional keyword data.
+
+Not done yet: publishing to npm, a signed `.mcpb` release, charts as an interactive widget, and a run of every tool against a property with real traffic.
 
 ## Development
 
@@ -208,6 +256,7 @@ npm install
 npm test          # builds, then runs the suite (no network, no real credentials)
 npm run typecheck
 npm run dev       # run the server from source on stdio
+npm run mcpb      # build the one-file bundle for Claude Desktop
 ```
 
 Design and plans live in `docs/superpowers/`.

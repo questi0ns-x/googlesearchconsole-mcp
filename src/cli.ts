@@ -37,6 +37,8 @@ Options:
   GSC_DATA_STATE               "all" (default, includes fresh data) or "final"
   GSC_ALLOW_PRIVATE_HOSTS=1    Let site checks reach private and loopback addresses
   PAGESPEED_API_KEY            Optional key for a higher PageSpeed Insights quota
+  DATAFORSEO_LOGIN, DATAFORSEO_PASSWORD
+                               Optional paid provider: adds search volumes, live results, backlinks
   GSC_MCP_HTTP_TOKEN           Secret that HTTP clients send as "Authorization: Bearer <token>"
   GSC_MCP_HOME                 Where tokens and the local database live
 `;

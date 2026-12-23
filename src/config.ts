@@ -23,6 +23,9 @@ export interface Config {
   pagespeedKey?: string;
   /** Shared secret for HTTP mode. */
   httpToken?: string;
+  /** Optional keyword data provider. */
+  dataforseoLogin?: string;
+  dataforseoPassword?: string;
 }
 
 const TRUTHY = new Set(['1', 'true', 'yes']);
@@ -73,6 +76,8 @@ export function loadConfig(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = p
     allowPrivateHosts: flag(env.GSC_ALLOW_PRIVATE_HOSTS),
     pagespeedKey: nonEmpty(env.PAGESPEED_API_KEY),
     httpToken: nonEmpty(env.GSC_MCP_HTTP_TOKEN),
+    dataforseoLogin: nonEmpty(env.DATAFORSEO_LOGIN),
+    dataforseoPassword: nonEmpty(env.DATAFORSEO_PASSWORD),
   };
 }
 
