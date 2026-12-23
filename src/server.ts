@@ -3,6 +3,7 @@ import { tierAllowed, type Tier } from './config.js';
 import type { Ctx } from './context.js';
 import { fail } from './format.js';
 import { analyticsTools } from './tools/analytics.js';
+import { inspectionTools } from './tools/inspection.js';
 import { sitesTools } from './tools/sites.js';
 import { systemTools } from './tools/system.js';
 import type { ToolDef, ToolResult } from './tools/types.js';
@@ -22,7 +23,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 /** Tool groups other than the system tools. Each task appends its group here. */
-export const featureTools: ToolDef[] = [...sitesTools, ...analyticsTools];
+export const featureTools: ToolDef[] = [...sitesTools, ...analyticsTools, ...inspectionTools];
 
 /** Every tool the server knows about, before tier filtering. */
 export const allTools: ToolDef[] = [...systemTools(() => []), ...featureTools];
