@@ -1,12 +1,13 @@
 import { z } from 'zod';
-import { decompose, fetchPeriodRows, fetchTotals, joinPeriods, ROW_CAP, type BaseQuery, type Mover } from '../analysis/compare.js';
-import { daysIn, label, previousPeriod, yearBefore, type Period } from '../analysis/periods.js';
+import { loadComparison, retentionStart } from '../analysis/comparable.js';
+import { decompose, fetchPeriodRows, isLowVolume, joinPeriods, LOW_VOLUME, MIN_SPLIT_IMPRESSIONS, NO_TOTALS, ROW_CAP, type BaseQuery, type Mover, type Totals } from '../analysis/compare.js';
+import { label, previousPeriod, yearBefore, type Period } from '../analysis/periods.js';
 import { int, pct, pctChange, points, pos, signed, signedPos } from '../analysis/text.js';
 import type { Ctx } from '../context.js';
 import { GscError } from '../errors.js';
 import { ok, table } from '../format.js';
 import { resolveSite } from '../google/siteurl.js';
-import { analyticsShape, PROVISIONAL_DAYS, reachesProvisionalDays, resolveDateRange } from './analytics.js';
+import { analyticsShape, resolveDateRange } from './analytics.js';
 import { defineTool, type ToolDef } from './types.js';
 
 export const compareToArg = z
@@ -33,22 +34,81 @@ export function baseFromArgs(
   };
 }
 
+/** The period to compare against, refused when the comparison could not be honest. */
 export function comparisonPeriod(
   current: Period,
   args: { compare_to: 'previous_period' | 'previous_year' | 'custom'; previous_start?: string; previous_end?: string },
+  now: Date,
 ): Period {
-  if (args.compare_to === 'previous_year') return yearBefore(current);
-  if (args.compare_to === 'previous_period') return previousPeriod(current);
-  if (!args.previous_start || !args.previous_end) {
-    throw new GscError('INVALID_ARGUMENT', 'compare_to: "custom" needs both previous_start and previous_end.');
+  let earlier: Period;
+  if (args.compare_to === 'custom') {
+    if (!args.previous_start || !args.previous_end) {
+      throw new GscError('INVALID_ARGUMENT', 'compare_to: "custom" needs both previous_start and previous_end.');
+    }
+    earlier = resolveDateRange({ start_date: args.previous_start, end_date: args.previous_end }, now);
+    if (earlier.endDate >= current.startDate) {
+      throw new GscError(
+        'INVALID_ARGUMENT',
+        `The earlier period (${label(earlier)}) must end before the later one starts (${current.startDate}).`,
+        'Put the older range in previous_start/previous_end and the newer one in start_date/end_date.',
+      );
+    }
+  } else {
+    if (args.previous_start || args.previous_end) {
+      throw new GscError(
+        'INVALID_ARGUMENT',
+        `previous_start and previous_end are only used with compare_to: "custom" (got "${args.compare_to}").`,
+        'Set compare_to to "custom", or remove previous_start and previous_end.',
+      );
+    }
+    earlier = args.compare_to === 'previous_year' ? yearBefore(current) : previousPeriod(current);
   }
-  return resolveDateRange({ start_date: args.previous_start, end_date: args.previous_end }, new Date());
+  const oldest = retentionStart(now);
+  if (earlier.startDate < oldest) {
+    throw new GscError(
+      'INVALID_ARGUMENT',
+      `The earlier period (${label(earlier)}) starts before ${oldest}, the oldest day Search Console keeps (16 months). Its numbers would be incomplete and the comparison wrong.`,
+      'Use a shorter range or a more recent earlier period.',
+    );
+  }
+  return earlier;
 }
 
-export function provisionalWarning(current: Period, dataState: string, now: Date): string | null {
-  if (dataState === 'final' || !reachesProvisionalDays(current.endDate, now)) return null;
-  return `The later period includes the last ${PROVISIONAL_DAYS} days, whose numbers are provisional and still rising. Part of any drop shown can be this alone; end the range ${PROVISIONAL_DAYS + 1} days ago or use data_state: "final" to rule it out.`;
+export function totalsTable(before: Totals, after: Totals): string {
+  return table(
+    ['metric', 'earlier', 'later', 'change', '% change'],
+    [
+      ['clicks', int(before.clicks), int(after.clicks), signed(after.clicks - before.clicks), pctChange(before.clicks, after.clicks)],
+      ['impressions', int(before.impressions), int(after.impressions), signed(after.impressions - before.impressions), pctChange(before.impressions, after.impressions)],
+      ['ctr', pct(before.ctr), pct(after.ctr), points(after.ctr - before.ctr), null],
+      ['position', pos(before.position), pos(after.position), before.position !== null && after.position !== null ? signedPos(after.position - before.position) : null, null],
+    ],
+  );
 }
+
+/** Whole-number parts that add up to the click change, or null when a period is too thin for a CTR. */
+export function splitParts(before: Totals, after: Totals): { change: number; fromImpressions: number; fromCtr: number } | null {
+  if (Math.min(before.impressions, after.impressions) < MIN_SPLIT_IMPRESSIONS) return null;
+  const change = after.clicks - before.clicks;
+  const fromImpressions = Math.round(decompose(before, after).fromImpressions) || 0;
+  return { change, fromImpressions, fromCtr: change - fromImpressions };
+}
+
+const direction = (n: number, more: string, less: string, same: string) => (n > 0 ? more : n < 0 ? less : same);
+
+/** One sentence splitting the click change between impressions and CTR. */
+export function splitSentence(before: Totals, after: Totals): string {
+  const parts = splitParts(before, after);
+  if (!parts) {
+    const thin = Math.min(before.impressions, after.impressions);
+    return `The click change of ${signed(after.clicks - before.clicks)} is not split between impressions and CTR: one period has too few impressions (${int(thin)}) for its CTR to mean anything.`;
+  }
+  const shown = direction(parts.fromImpressions, 'shown more often', 'shown less often', 'shown as often');
+  const clicked = direction(parts.fromCtr, 'clicked more often when shown', 'clicked less often when shown', 'clicked as often when shown');
+  return `Click change of ${signed(parts.change)}: ${signed(parts.fromImpressions)} from impressions (${shown}), ${signed(parts.fromCtr)} from CTR (${clicked}).`;
+}
+
+export const lowVolumeText = `fewer than ${LOW_VOLUME.clicks} clicks and ${int(LOW_VOLUME.impressions)} impressions`;
 
 export const compareTools: ToolDef[] = [
   defineTool({
@@ -69,40 +129,34 @@ export const compareTools: ToolDef[] = [
     },
     handler: async (args, ctx) => {
       const site = await resolveSite(args.site, ctx);
-      const current = resolveDateRange(args, ctx.now());
-      const earlier = comparisonPeriod(current, args);
+      const requested = resolveDateRange(args, ctx.now());
+      const requestedEarlier = comparisonPeriod(requested, args, ctx.now());
       const base = baseFromArgs(args, site, ctx, []);
 
-      const [before, after] = await Promise.all([fetchTotals(ctx, base, earlier), fetchTotals(ctx, base, current)]);
+      const cmp = await loadComparison(ctx, base, requested, requestedEarlier);
+      const current = cmp.current;
+      const earlier = cmp.earlier ?? requestedEarlier;
+      const after = cmp.after;
+      const before = cmp.before ?? NO_TOTALS;
       const header = `${site} · ${args.type}\nLater period:   ${label(current)}\nEarlier period: ${label(earlier)}`;
       if (before.impressions === 0 && after.impressions === 0) {
         return ok(`${header}\n\nNot enough data: the property had no impressions in either period for this selection.`, { site, current, earlier, before, after });
       }
+      const noteLines = (notes: string[]) => (notes.length ? ['', ...notes.map((n) => `- ${n}`)] : []);
+      if (isLowVolume(before) && isLowVolume(after)) {
+        return ok(
+          [header, '', totalsTable(before, after), '', `Not enough data to analyse: both periods have ${lowVolumeText}, so differences at this size are mostly noise. The figures above are what Google reports; no conclusion is drawn from them.`, ...noteLines(cmp.notes)].join('\n'),
+          { site, current, earlier, before, after, lowVolume: true },
+        );
+      }
 
-      const split = decompose(before, after);
-      const totals = table(
-        ['metric', 'earlier', 'later', 'change', '% change'],
-        [
-          ['clicks', int(before.clicks), int(after.clicks), signed(split.clickChange), pctChange(before.clicks, after.clicks)],
-          ['impressions', int(before.impressions), int(after.impressions), signed(after.impressions - before.impressions), pctChange(before.impressions, after.impressions)],
-          ['ctr', pct(before.ctr), pct(after.ctr), points(after.ctr - before.ctr), null],
-          ['position', pos(before.position), pos(after.position), before.position !== null && after.position !== null ? signedPos(after.position - before.position) : null, null],
-        ],
-      );
-      const lines = [
-        header,
-        '',
-        totals,
-        '',
-        `Click change of ${signed(split.clickChange)}: ${signed(split.fromImpressions)} from impressions (shown more or less often), ${signed(split.fromCtr)} from CTR (clicked more or less often when shown).`,
-      ];
-
+      const lines = [header, '', totalsTable(before, after), '', splitSentence(before, after)];
       const notes: string[] = [];
       let movers: Mover[] = [];
       if (args.dimension !== 'none') {
         const dims = baseFromArgs(args, site, ctx, [args.dimension]);
         const [b, a] = await Promise.all([fetchPeriodRows(ctx, dims, earlier), fetchPeriodRows(ctx, dims, current)]);
-        movers = joinPeriods(b.rows, a.rows)
+        movers = joinPeriods(b.rows, a.rows, { beforeTruncated: b.truncated, afterTruncated: a.truncated })
           .filter((m) => Math.max(m.before.impressions, m.after.impressions) >= args.min_impressions)
           .filter((m) => (args.show === 'gains' ? m.clickChange > 0 : args.show === 'losses' ? m.clickChange < 0 : true))
           .sort((x, y) => Math.abs(y.clickChange) - Math.abs(x.clickChange) || y.after.impressions - x.after.impressions)
@@ -131,20 +185,14 @@ export const compareTools: ToolDef[] = [
           lines.push('', `No ${args.dimension} rows match this selection.`);
         }
         if (b.truncated || a.truncated) {
-          notes.push(`The breakdown covers the top rows by clicks only (Google returned the ${int(ROW_CAP)}-row maximum); long-tail items are not ranked.`);
+          notes.push(
+            `The breakdown covers the top rows by clicks only (Google returned the ${int(ROW_CAP)}-row maximum). Items missing from a capped period are left out, because whether they are new, lost or just below the cut is unknown.`,
+          );
         }
         if (args.dimension === 'query') notes.push('Query rows exclude anonymised queries, so they sum to less than the totals above.');
       }
-
-      const warning = provisionalWarning(current, base.dataState, ctx.now());
-      if (warning) notes.push(warning);
-      if (daysIn(current) !== daysIn(earlier)) {
-        notes.push(`The periods have different lengths (${daysIn(earlier)} vs ${daysIn(current)} days), so totals are not directly comparable.`);
-      }
-      if (args.compare_to === 'previous_period' && daysIn(current) % 7 !== 0) {
-        notes.push('The periods are not whole weeks, so they contain different mixes of weekdays.');
-      }
-      if (notes.length) lines.push('', ...notes.map((n) => `- ${n}`));
+      notes.push(...cmp.notes);
+      lines.push(...noteLines(notes));
 
       return ok(lines.join('\n'), {
         site,
@@ -152,7 +200,7 @@ export const compareTools: ToolDef[] = [
         earlier,
         before,
         after,
-        split,
+        split: splitParts(before, after),
         movers: movers.map((m) => ({ key: m.key, status: m.status, clicksBefore: m.before.clicks, clicksAfter: m.after.clicks, clickChange: m.clickChange, impressionChange: m.impressionChange })),
       });
     },

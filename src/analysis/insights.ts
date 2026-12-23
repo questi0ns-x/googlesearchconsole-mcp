@@ -50,18 +50,42 @@ export interface LowCtrRow {
   position: number;
   impressions: number;
   ctr: number;
-  /** The property's own pooled CTR at this position. */
+  /** Pooled CTR of the other queries at this position on the same property. */
   expectedCtr: number;
   /** impressions × (expected − actual): an estimate against the site's own average. */
   missedClicks: number;
 }
 
-export function lowCtr(rows: AnalyticsRow[], baseline: Map<number, number>, o: { minImpressions: number; ratio: number }): LowCtrRow[] {
+/** Fewer expected clicks than this and a low count is ordinary luck. */
+export const MIN_EXPECTED_CLICKS = 5;
+const MIN_OTHER_QUERIES = 2;
+
+/**
+ * Queries clicked far less often than the other queries at the same rounded
+ * first-page position. The row being judged is left out of its own baseline,
+ * which needs at least two other queries and BASELINE_MIN_IMPRESSIONS.
+ */
+export function lowCtr(rows: AnalyticsRow[], o: { minImpressions: number; ratio: number }): LowCtrRow[] {
+  const bucketOf = (r: AnalyticsRow) => (r.position === null ? null : Math.max(1, Math.round(r.position)));
+  const pooled = new Map<number, { clicks: number; impressions: number; queries: number }>();
+  for (const r of rows) {
+    const bucket = bucketOf(r);
+    if (bucket === null || bucket > FIRST_PAGE) continue;
+    const p = pooled.get(bucket) ?? { clicks: 0, impressions: 0, queries: 0 };
+    p.clicks += r.clicks;
+    p.impressions += r.impressions;
+    p.queries += 1;
+    pooled.set(bucket, p);
+  }
   const out: LowCtrRow[] = [];
   for (const r of rows) {
-    if (r.position === null || r.impressions < o.minImpressions) continue;
-    const expectedCtr = baseline.get(Math.max(1, Math.round(r.position)));
-    if (expectedCtr === undefined || r.ctr >= expectedCtr * o.ratio) continue;
+    const bucket = bucketOf(r);
+    const p = bucket === null ? undefined : pooled.get(bucket);
+    if (r.position === null || !p || r.impressions < o.minImpressions) continue;
+    const others = { clicks: p.clicks - r.clicks, impressions: p.impressions - r.impressions, queries: p.queries - 1 };
+    if (others.queries < MIN_OTHER_QUERIES || others.impressions < BASELINE_MIN_IMPRESSIONS) continue;
+    const expectedCtr = others.clicks / others.impressions;
+    if (r.impressions * expectedCtr < MIN_EXPECTED_CLICKS || r.ctr >= expectedCtr * o.ratio) continue;
     out.push({
       key: r.keys[0] ?? '',
       position: r.position,
@@ -71,7 +95,7 @@ export function lowCtr(rows: AnalyticsRow[], baseline: Map<number, number>, o: {
       missedClicks: r.impressions * (expectedCtr - r.ctr),
     });
   }
-  return out.sort((a, b) => b.missedClicks - a.missedClicks);
+  return out.sort((x, y) => y.missedClicks - x.missedClicks);
 }
 
 export interface CannibalizedQuery {
@@ -110,8 +134,15 @@ export interface DecayingPage {
   drop: number;
 }
 
-/** Pages whose clicks fell in every consecutive period. `periods` is oldest first. */
-export function contentDecay(periods: AnalyticsRow[][], o: { minClicks: number; minDrop: number }): DecayingPage[] {
+/**
+ * Pages whose clicks fell in every consecutive period. `periods` is oldest
+ * first. A page absent from a period counts as 0 clicks unless
+ * `requirePresent` is set (use it when a period was cut off at the row cap).
+ */
+export function contentDecay(
+  periods: AnalyticsRow[][],
+  o: { minClicks: number; minDrop: number; requirePresent?: boolean },
+): DecayingPage[] {
   const [first, ...rest] = periods;
   if (!first || rest.length === 0) return [];
   const later = rest.map((rows) => new Map(rows.map((r) => [r.keys[0] ?? '', r.clicks])));
@@ -119,6 +150,7 @@ export function contentDecay(periods: AnalyticsRow[][], o: { minClicks: number; 
   for (const r of first) {
     if (r.clicks < o.minClicks) continue;
     const page = r.keys[0] ?? '';
+    if (o.requirePresent && later.some((m) => !m.has(page))) continue;
     const clicks = [r.clicks, ...later.map((m) => m.get(page) ?? 0)];
     const falling = clicks.every((c, i) => i === 0 || c < clicks[i - 1]!);
     const drop = (clicks[0]! - clicks[clicks.length - 1]!) / clicks[0]!;
@@ -145,10 +177,17 @@ function pathOf(url: string): string {
   }
 }
 
+/** Words the heuristic can compare: four or more characters, at least one letter. */
+function words(text: string): string[] {
+  return text.split(/[^\p{L}\p{N}]+/u).filter((w) => w.length >= 4 && /\p{L}/u.test(w));
+}
+
 /**
  * Heuristic: queries with demand whose best page ranks beyond `minPosition`
- * and whose URL path shares no word of four or more letters with the query —
- * a sign the site ranks by accident, with no page written for that need.
+ * and whose URL path contains none of the query's words of four or more
+ * characters — a sign the site ranks by accident, with no page written for
+ * that need. Queries without such a word, and URLs whose path has none
+ * (IDs, short codes), cannot be tested and are skipped. The home page counts.
  */
 export function contentGaps(queryPageRows: AnalyticsRow[], o: { minImpressions: number; minPosition: number }): ContentGap[] {
   const byQuery = new Map<string, { impressions: number; best: AnalyticsRow | undefined }>();
@@ -164,9 +203,11 @@ export function contentGaps(queryPageRows: AnalyticsRow[], o: { minImpressions: 
     if (!best || impressions < o.minImpressions || (best.position as number) <= o.minPosition) continue;
     const page = best.keys[1] ?? '';
     const path = pathOf(page);
-    const words = plain(query).split(/[^a-z0-9]+/).filter((w) => w.length >= 4);
-    if (words.some((w) => path.includes(w))) continue;
+    const queryWords = words(plain(query));
+    const isHome = path.replace(/\//g, '') === '';
+    if (queryWords.length === 0 || (!isHome && words(path).length === 0)) continue;
+    if (queryWords.some((w) => path.includes(w))) continue;
     out.push({ query, impressions, position: best.position as number, page });
   }
-  return out.sort((a, b) => b.impressions - a.impressions);
+  return out.sort((x, y) => y.impressions - x.impressions);
 }

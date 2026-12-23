@@ -2,7 +2,7 @@ import { int, pct } from '../format.js';
 
 /** "+1,234" / "-56" / "0". */
 export function signed(n: number): string {
-  const rounded = Math.round(n);
+  const rounded = Math.round(n) || 0; // never "-0"
   return rounded > 0 ? `+${int(rounded)}` : int(rounded);
 }
 

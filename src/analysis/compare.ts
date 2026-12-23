@@ -44,6 +44,10 @@ export interface Decomposition {
  * Δclicks = Δimpressions × mean(CTR) + ΔCTR × mean(impressions).
  */
 export function decompose(before: Totals, after: Totals): Decomposition {
+  if (before.impressions === 0 || after.impressions === 0) {
+    // A period that was never shown has no CTR, so nothing can be credited to it.
+    return { clickChange: after.clicks - before.clicks, fromImpressions: after.clicks - before.clicks, fromCtr: 0 };
+  }
   return {
     clickChange: after.clicks - before.clicks,
     fromImpressions: (after.impressions - before.impressions) * ((after.ctr + before.ctr) / 2),
@@ -66,8 +70,25 @@ export interface Mover {
 
 const asTotals = (r: AnalyticsRow): Totals => ({ clicks: r.clicks, impressions: r.impressions, ctr: r.ctr, position: r.position });
 
-/** Full outer join of two periods on the row keys. */
-export function joinPeriods(before: AnalyticsRow[], after: AnalyticsRow[]): Mover[] {
+/** Below this in both clicks and impressions, a period is too small to tell change from noise. */
+export const LOW_VOLUME = { clicks: 50, impressions: 1000 };
+/** A period needs this many impressions before its CTR means anything. */
+export const MIN_SPLIT_IMPRESSIONS = 100;
+
+export function isLowVolume(t: Totals): boolean {
+  return t.clicks < LOW_VOLUME.clicks && t.impressions < LOW_VOLUME.impressions;
+}
+
+/**
+ * Full outer join of two periods on the row keys. When a period's rows were
+ * cut off at the row cap, an item missing from it is not "new" or "lost" —
+ * it may simply sit below the cut — so it is left out.
+ */
+export function joinPeriods(
+  before: AnalyticsRow[],
+  after: AnalyticsRow[],
+  cut: { beforeTruncated?: boolean; afterTruncated?: boolean } = {},
+): Mover[] {
   const keyOf = (r: AnalyticsRow) => r.keys.join(KEY_SEPARATOR);
   const earlier = new Map(before.map((r) => [keyOf(r), r]));
   const later = new Map(after.map((r) => [keyOf(r), r]));
@@ -75,6 +96,7 @@ export function joinPeriods(before: AnalyticsRow[], after: AnalyticsRow[]): Move
   for (const key of new Set([...earlier.keys(), ...later.keys()])) {
     const b = earlier.get(key);
     const a = later.get(key);
+    if ((!b && cut.beforeTruncated) || (!a && cut.afterTruncated)) continue;
     const bt = b ? asTotals(b) : NO_TOTALS;
     const at = a ? asTotals(a) : NO_TOTALS;
     movers.push({

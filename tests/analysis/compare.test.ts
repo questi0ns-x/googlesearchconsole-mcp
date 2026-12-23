@@ -43,9 +43,14 @@ describe('decompose', () => {
     expect(d.fromCtr).toBeCloseTo(-9, 9);
     expect(d.fromImpressions + d.fromCtr).toBeCloseTo(d.clickChange, 9);
   });
-  it('attributes everything to impressions when a period had none', () => {
-    const d = decompose({ clicks: 0, impressions: 0, ctr: 0, position: null }, { clicks: 20, impressions: 400, ctr: 0.05, position: 3 });
-    expect(d.fromImpressions + d.fromCtr).toBeCloseTo(20, 9);
+  it('attributes everything to impressions when a period had none, since CTR is undefined there', () => {
+    const none = { clicks: 0, impressions: 0, ctr: 0, position: null };
+    const up = decompose(none, { clicks: 20, impressions: 400, ctr: 0.05, position: 3 });
+    expect(up.fromImpressions).toBe(20);
+    expect(up.fromCtr).toBe(0);
+    const down = decompose({ clicks: 250, impressions: 5000, ctr: 0.05, position: 3 }, none);
+    expect(down.fromImpressions).toBe(-250);
+    expect(down.fromCtr).toBe(0);
   });
 });
 
@@ -62,5 +67,11 @@ describe('joinPeriods', () => {
   it('joins multi-dimension keys', () => {
     const before: AnalyticsRow[] = [{ keys: ['q', '/p'], clicks: 1, impressions: 2, ctr: 0.5, position: 1 }];
     expect(joinPeriods(before, [])[0]!.key).toBe('q › /p');
+  });
+  it('leaves out items missing from a period whose rows were cut off, because their change is unknown', () => {
+    const before = [r('old', 30, 300, 4), r('both', 10, 100, 5)];
+    const after = [r('both', 25, 200, 3), r('fresh', 7, 70, 9)];
+    expect(joinPeriods(before, after, { afterTruncated: true }).map((m) => m.key).sort()).toEqual(['both', 'fresh']);
+    expect(joinPeriods(before, after, { beforeTruncated: true }).map((m) => m.key).sort()).toEqual(['both', 'old']);
   });
 });

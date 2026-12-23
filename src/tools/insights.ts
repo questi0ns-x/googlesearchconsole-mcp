@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { provisionalNote } from '../analysis/comparable.js';
 import { fetchPeriodRows, joinPeriods, ROW_CAP } from '../analysis/compare.js';
 import { cannibalization, contentDecay, contentGaps, ctrBaseline, lowCtr, strikingDistance } from '../analysis/insights.js';
 import { label, previousPeriod } from '../analysis/periods.js';
@@ -6,7 +7,7 @@ import { int, pct, pos, signed } from '../analysis/text.js';
 import { ok, table } from '../format.js';
 import { resolveSite } from '../google/siteurl.js';
 import { analyticsShape, resolveDateRange, type AnalyticsFilter, type AnalyticsResult } from './analytics.js';
-import { baseFromArgs, provisionalWarning } from './compare.js';
+import { baseFromArgs } from './compare.js';
 import { defineTool, type ToolDef } from './types.js';
 
 const INSIGHTS = ['striking_distance', 'low_ctr', 'cannibalization', 'movers', 'content_decay', 'content_gaps'] as const;
@@ -54,19 +55,21 @@ export const insightsTools: ToolDef[] = [
       const queryFilters: AnalyticsFilter[] = args.exclude_queries
         ? [...args.filters, { dimension: 'query', operator: 'excludingRegex', expression: args.exclude_queries }]
         : args.filters;
+      // The exclusion applies to every request, so brand-free and brand-full sections are never shown side by side.
       const withQueries = { ...args, filters: queryFilters };
+      const pageBase = baseFromArgs(withQueries, site, ctx, ['page']);
       const empty: AnalyticsResult = { rows: [], truncated: false, requests: 0 };
       const skip = Promise.resolve(empty);
 
       const [queries, pagesNow, pagesBefore, pagesOldest, queryPages] = await Promise.all([
         want.has('striking_distance') || want.has('low_ctr') ? fetchPeriodRows(ctx, baseFromArgs(withQueries, site, ctx, ['query']), current) : skip,
-        want.has('movers') || want.has('content_decay') ? fetchPeriodRows(ctx, baseFromArgs(args, site, ctx, ['page']), current) : skip,
-        want.has('movers') || want.has('content_decay') ? fetchPeriodRows(ctx, baseFromArgs(args, site, ctx, ['page']), earlier) : skip,
-        want.has('content_decay') ? fetchPeriodRows(ctx, baseFromArgs(args, site, ctx, ['page']), oldest) : skip,
+        want.has('movers') || want.has('content_decay') ? fetchPeriodRows(ctx, pageBase, current) : skip,
+        want.has('movers') || want.has('content_decay') ? fetchPeriodRows(ctx, pageBase, earlier) : skip,
+        want.has('content_decay') ? fetchPeriodRows(ctx, pageBase, oldest) : skip,
         want.has('cannibalization') || want.has('content_gaps') ? fetchPeriodRows(ctx, baseFromArgs(withQueries, site, ctx, ['query', 'page']), current) : skip,
       ]);
 
-      const header = `${site} · ${args.type} · ${label(current)}`;
+      const header = `${site} · ${args.type} · ${label(current)}${args.exclude_queries ? ` · excluding queries matching "${args.exclude_queries}"` : ''}`;
       const fetched = [queries, pagesNow, pagesBefore, pagesOldest, queryPages];
       if (fetched.every((f) => f.rows.length === 0)) {
         return ok(`${header}\nNot enough data: Search Console returned no rows for this property and selection, so there is nothing to analyse.`, { site, current });
@@ -93,15 +96,15 @@ export const insightsTools: ToolDef[] = [
 
       if (want.has('low_ctr')) {
         const baseline = ctrBaseline(queries.rows);
-        const items = lowCtr(queries.rows, baseline, { minImpressions: min, ratio: LOW_CTR_RATIO });
+        const items = lowCtr(queries.rows, { minImpressions: min, ratio: LOW_CTR_RATIO });
         data.lowCtr = items.slice(0, args.limit);
         sections.push(
           section(
             'Low CTR',
-            `First-page queries clicked less than half as often as this property's own average at the same position. "Missed clicks" is an estimate: impressions × (site average CTR − actual CTR). Usual causes: weak title or description, a SERP feature above the result, or a mismatch with what the searcher wants.`,
+            `First-page queries clicked less than half as often as this property's own average at the same position (the pooled CTR of the other queries there, at least two of them). "Missed clicks" is an estimate: impressions × (that average − actual CTR). Brand queries raise the average at positions 1-2 and make other queries look weak: pass exclude_queries with your brand terms to remove them. Usual causes of a genuinely low CTR: weak title or description, a SERP feature above the result, or a mismatch with what the searcher wants.`,
             items,
             args.limit,
-            ['query', 'position', 'impressions', 'ctr', 'site average', 'missed clicks (est.)'],
+            ['query', 'position', 'impressions', 'ctr', 'others at this position', 'missed clicks (est.)'],
             (i) => [i.key, pos(i.position), int(i.impressions), pct(i.ctr), pct(i.expectedCtr), int(i.missedClicks)],
           ) + (baseline.size === 0 ? '\nThere is too little first-page traffic to build a CTR baseline for this property yet.' : ''),
         );
@@ -114,7 +117,7 @@ export const insightsTools: ToolDef[] = [
         sections.push(
           section(
             'Cannibalisation',
-            `Queries where two or more pages each take at least ${Math.round(CANNIBAL_SHARE * 100)}% of the impressions. Google is switching between them; consolidating or differentiating the pages usually lifts the stronger one.`,
+            `Queries where two or more pages each take at least ${Math.round(CANNIBAL_SHARE * 100)}% of the impressions. The data shows the split, not the reason: Google may be alternating between them or showing both in the same result. If it is alternating, consolidating or differentiating the pages usually lifts the stronger one.`,
             flat,
             flat.length,
             ['query', 'page', 'share', 'clicks', 'impressions', 'position'],
@@ -124,7 +127,7 @@ export const insightsTools: ToolDef[] = [
       }
 
       if (want.has('movers')) {
-        const movers = joinPeriods(pagesBefore.rows, pagesNow.rows);
+        const movers = joinPeriods(pagesBefore.rows, pagesNow.rows, { beforeTruncated: pagesBefore.truncated, afterTruncated: pagesNow.truncated });
         const gains = movers.filter((m) => m.clickChange > 0).sort((a, b) => b.clickChange - a.clickChange);
         const losses = movers.filter((m) => m.clickChange < 0).sort((a, b) => a.clickChange - b.clickChange);
         data.rising = gains.slice(0, args.limit).map((m) => ({ page: m.key, clickChange: m.clickChange }));
@@ -144,7 +147,7 @@ export const insightsTools: ToolDef[] = [
       }
 
       if (want.has('content_decay')) {
-        const items = contentDecay([pagesOldest.rows, pagesBefore.rows, pagesNow.rows], DECAY);
+        const items = contentDecay([pagesOldest.rows, pagesBefore.rows, pagesNow.rows], { ...DECAY, requirePresent: pagesBefore.truncated || pagesNow.truncated });
         data.contentDecay = items.slice(0, args.limit);
         sections.push(
           section(
@@ -164,7 +167,7 @@ export const insightsTools: ToolDef[] = [
         sections.push(
           section(
             'Content gap candidates',
-            `Queries with demand where the best page ranks beyond position ${GAP_POSITION} and its URL shares no word with the query. This is a heuristic: it suggests the site has no page written for that need. Check each before acting.`,
+            `Queries with demand where the best page ranks beyond position ${GAP_POSITION} and its URL contains none of the query's words of four or more characters. This is a heuristic: it suggests the site has no page written for that need. Queries without such a word, and URLs made of IDs, cannot be tested and are not listed. Check each before acting.`,
             items,
             args.limit,
             ['query', 'impressions', 'best position', 'page ranking now'],
@@ -175,10 +178,10 @@ export const insightsTools: ToolDef[] = [
 
       const notes: string[] = [];
       if (fetched.some((f) => f.truncated)) {
-        notes.push(`At least one dataset hit Google's ${int(ROW_CAP)}-row maximum, so findings cover the top rows by clicks only.`);
+        notes.push(`At least one dataset hit Google's ${int(ROW_CAP)}-row maximum, so findings cover the top rows by clicks only. Striking distance and content gaps depend on low-click rows, which the cap removes first, so those lists are incomplete; the CTR average leans high; and pages missing from a capped period are left out of rising, falling and decay.`);
       }
       notes.push('Query data excludes anonymised queries.');
-      const warning = want.has('movers') || want.has('content_decay') ? provisionalWarning(current, args.data_state ?? ctx.config.dataState, ctx.now()) : null;
+      const warning = provisionalNote(current, args.data_state ?? ctx.config.dataState, ctx.now());
       if (warning) notes.push(warning);
 
       return ok(`${header}\n\n${sections.join('\n\n')}\n\n${notes.map((n) => `- ${n}`).join('\n')}`, data);

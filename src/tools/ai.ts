@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { loadComparison } from '../analysis/comparable.js';
 import { fetchPeriodRows, fetchTotals, joinPeriods, type BaseQuery } from '../analysis/compare.js';
 import { label, previousPeriod } from '../analysis/periods.js';
 import { int, pct, pctChange, points, signed } from '../analysis/text.js';
@@ -48,15 +49,15 @@ export const aiTools: ToolDef[] = [
         );
       }
       const notes: string[] = [];
-      const current = { ...requested };
-      if (current.startDate < AI_DATA_START) {
-        current.startDate = AI_DATA_START;
+      const wanted = { ...requested };
+      if (wanted.startDate < AI_DATA_START) {
+        wanted.startDate = AI_DATA_START;
         notes.push(`The range was shortened to start on ${AI_DATA_START}, the first day Google has AI data.`);
       }
-      const earlier = previousPeriod(current);
-      const canCompare = args.compare && earlier.startDate >= AI_DATA_START;
+      const wantedEarlier = previousPeriod(wanted);
+      const canCompare = args.compare && wantedEarlier.startDate >= AI_DATA_START;
       if (args.compare && !canCompare) {
-        notes.push(`There is no earlier period to compare with: the previous ${label(earlier)} falls before ${AI_DATA_START}.`);
+        notes.push(`There is no earlier period to compare with: the previous ${label(wantedEarlier)} falls before ${AI_DATA_START}.`);
       }
 
       const ai: BaseQuery = {
@@ -72,9 +73,14 @@ export const aiTools: ToolDef[] = [
       const byDimension: BaseQuery = { ...ai, dimensions: [args.dimension] };
       const joinable = canCompare && args.dimension !== 'date';
 
-      const [after, before, overall, rowsNow, rowsBefore] = await Promise.all([
-        fetchTotals(ctx, ai, current),
-        canCompare ? fetchTotals(ctx, ai, earlier) : Promise.resolve(null),
+      // Day-by-day totals first: with final data the last days can be missing, and both periods are then shortened alike.
+      const cmp = await loadComparison(ctx, ai, wanted, canCompare ? wantedEarlier : null);
+      const current = cmp.current;
+      const earlier = cmp.earlier ?? wantedEarlier;
+      const after = cmp.after;
+      const before = cmp.before;
+      notes.push(...cmp.notes);
+      const [overall, rowsNow, rowsBefore] = await Promise.all([
         fetchTotals(ctx, { ...ai, scope: 'overall' }, current),
         fetchPeriodRows(ctx, byDimension, current),
         joinable ? fetchPeriodRows(ctx, byDimension, earlier) : Promise.resolve(null),
@@ -121,14 +127,14 @@ export const aiTools: ToolDef[] = [
 
       const shown = rowsNow.rows.slice(0, args.limit);
       if (rowsBefore) {
-        const movers = new Map(joinPeriods(rowsBefore.rows, rowsNow.rows).map((m) => [m.key, m]));
+        const movers = new Map(joinPeriods(rowsBefore.rows, rowsNow.rows, { beforeTruncated: rowsBefore.truncated, afterTruncated: rowsNow.truncated }).map((m) => [m.key, m]));
         lines.push(
           '',
           table(
             [args.dimension, 'clicks', 'impressions', 'ctr', 'click change'],
             shown.map((r) => {
               const m = movers.get(r.keys[0] ?? '');
-              return [r.keys[0] ?? '', int(r.clicks), int(r.impressions), pct(r.ctr), m?.status === 'new' ? 'new' : signed(m?.clickChange ?? 0)];
+              return [r.keys[0] ?? '', int(r.clicks), int(r.impressions), pct(r.ctr), !m ? null : m.status === 'new' ? 'new' : signed(m.clickChange)];
             }),
           ),
         );

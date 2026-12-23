@@ -11,6 +11,7 @@ function rich(b: AnalyticsBody) {
         gscRow(['brand name'], 400, 2000, 1.1),
         gscRow(['head term'], 20, 2000, 2.2),
         gscRow(['second'], 180, 2000, 1.8),
+        gscRow(['third'], 160, 2000, 2.4),
         gscRow(['almost there'], 4, 800, 11.6),
       ];
     case 'page':
@@ -21,7 +22,7 @@ function rich(b: AnalyticsBody) {
       return [
         gscRow(['dup topic', 'https://example.com/a'], 30, 600, 4),
         gscRow(['dup topic', 'https://example.com/b'], 10, 400, 7),
-        gscRow(['unserved need', 'https://example.com/a'], 0, 700, 38),
+        gscRow(['unserved need', 'https://example.com/pricing-plans'], 0, 700, 38),
       ];
     default:
       return [];
@@ -46,7 +47,7 @@ describe('search_insights', () => {
     expect(res.text).toContain('| /up | 40 | 90 | +50 |');
     expect(res.text).toContain('| /down | 100 | 30 | -70 |');
     expect(res.text).toContain('| /decay | 100 → 70 → 40 | -60% |');
-    expect(res.text).toContain('| unserved need | 700 | 38.0 | https://example.com/a |');
+    expect(res.text).toContain('| unserved need | 700 | 38.0 | https://example.com/pricing-plans |');
   });
 
   it('labels estimates and heuristics as such', async () => {
@@ -68,7 +69,9 @@ describe('search_insights', () => {
   });
 
   it('excludes brand queries at the source when asked', async () => {
-    const { ctx } = await run({ insights: ['striking_distance', 'cannibalization'], exclude_queries: 'brand' });
+    const { ctx, res } = await run({ exclude_queries: 'brand' });
+    expect(analyticsBodies(ctx)).toHaveLength(5);
+    expect(res.text).toContain('excluding queries matching "brand"');
     for (const b of analyticsBodies(ctx)) {
       expect(JSON.stringify(b.dimensionFilterGroups)).toContain('"operator":"excludingRegex","expression":"brand"');
     }
@@ -92,5 +95,19 @@ describe('search_insights', () => {
     expect(res.isError).toBe(false);
     expect(res.text).toMatch(/not enough data/i);
     expect(res.text).not.toContain('Striking distance');
+  });
+
+  it('says from which date figures are provisional, whatever the insight', async () => {
+    expect((await run({ insights: ['striking_distance'] })).res.text).toMatch(/from 2026-12-20 onwards are provisional/);
+  });
+
+  it('does not claim to know why two pages share a query', async () => {
+    const { res } = await run({ insights: ['cannibalization'] });
+    expect(res.text).not.toContain('Google is switching between them');
+    expect(res.text).toMatch(/alternating between them or showing both/);
+  });
+
+  it('points to brand queries as the usual reason for an inflated CTR baseline', async () => {
+    expect((await run({ insights: ['low_ctr'] })).res.text).toMatch(/exclude_queries/);
   });
 });

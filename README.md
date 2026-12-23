@@ -137,7 +137,11 @@ After enabling write access, run `gsc-mcp auth` again so Google grants the wider
 - A click change is split exactly: `Δclicks = Δimpressions × mean(CTR) + ΔCTR × mean(impressions)`. Position is shown as context, never given a share.
 - "Missed clicks" in the low-CTR insight is an estimate against **your own** average CTR at the same position, and is labelled as such.
 - Content gap candidates come from a heuristic and say so.
-- Comparisons warn when the later period includes the last three days, whose numbers are still rising and can look like a drop.
+- Comparisons say from which date figures are provisional (the last three days read low and can look like a drop). With `data_state: "final"`, days Google has not settled yet are missing, so both periods are shortened alike instead of reporting the gap as a drop.
+- Too little data means no conclusion: below 50 clicks and 1,000 impressions the tools show Google's figures and stop.
+- Comparisons that reach past the 16 months Search Console keeps are refused, because the older period would be incomplete.
+- `diagnose_traffic_drop` dates a drop against the same weekday in the earlier period, measures each item's share against all clicks lost (never above 100%), and words its reading as "this pattern fits…", not as a verdict.
+- An item missing from a period that hit the row cap is left out instead of being called new or lost.
 - Breakdowns use Google's top 25,000 rows by clicks per period and say when that cap was reached.
 
 ## What the Search Console API cannot do

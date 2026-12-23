@@ -7,7 +7,7 @@ const isCurrent = (b: AnalyticsBody) => b.startDate >= '2026-11-25';
 
 function standard(b: AnalyticsBody) {
   if (!isAi(b)) return [gscRow([], 900, 30000, 7)];
-  if (b.dimensions.length === 0) return [isCurrent(b) ? gscRow([], 60, 4000) : gscRow([], 40, 5000)];
+  if (b.dimensions.join() === 'date') return [isCurrent(b) ? gscRow([b.startDate], 60, 4000) : gscRow([b.startDate], 40, 5000)];
   return isCurrent(b) ? [gscRow(['/guide'], 45, 2500), gscRow(['/new'], 15, 1500)] : [gscRow(['/guide'], 30, 3000), gscRow(['/old'], 10, 2000)];
 }
 const run = async (args: Record<string, unknown> = {}, rows = standard) => {
@@ -47,7 +47,7 @@ describe('ai_performance', () => {
 
   it('clamps a range that starts before Google has AI data', async () => {
     const { ctx, res } = await run({ start_date: '2026-04-01', end_date: '2026-06-30' });
-    expect(res.text).toContain('2026-05-18');
+    expect(res.text).toMatch(/shortened to start on 2026-05-18/);
     expect(analyticsBodies(ctx).filter(isAi).every((b) => b.startDate >= '2026-05-18')).toBe(true);
   });
 
@@ -77,5 +77,10 @@ describe('ai_performance', () => {
     const ai = analyticsBodies(ctx).filter(isAi);
     expect(ai.some((b) => b.dimensions.join() === 'date')).toBe(true);
     expect(ai.every(isCurrent)).toBe(true);
+  });
+
+  it('says from which date the figures are provisional', async () => {
+    expect((await run()).res.text).toMatch(/from 2026-12-20 onwards are provisional/);
+    expect((await run({ start_date: '2026-10-01', end_date: '2026-10-28' })).res.text).not.toMatch(/provisional/);
   });
 });
