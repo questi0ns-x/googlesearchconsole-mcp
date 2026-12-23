@@ -3,6 +3,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { loadConfig, SCOPE_FULL, SCOPE_READONLY, type Config } from '../src/config.js';
 import { createCtx, type Ctx } from '../src/context.js';
+import type { Net, TlsInfo } from '../src/net/net.js';
 import type { AuthProvider, AuthState } from '../src/google/auth.js';
 import { createServer } from '../src/server.js';
 import { Store } from '../src/store.js';
@@ -92,6 +93,24 @@ export interface TestCtxOptions {
   routes?: FakeRoute[];
   auth?: Partial<AuthState>;
   now?: Date;
+  /** Addresses per host name. Unlisted hosts resolve to a public address. */
+  hosts?: Record<string, string[]>;
+  /** DNS records as `${host} ${TYPE}`. */
+  dns?: Record<string, unknown[]>;
+  tls?: Record<string, TlsInfo | Error>;
+}
+
+export function fakeNet(opts: Pick<TestCtxOptions, 'hosts' | 'dns' | 'tls'> = {}): Net {
+  return {
+    lookup: async (host) => opts.hosts?.[host] ?? ['93.184.216.34'],
+    resolve: async (host, type) => opts.dns?.[`${host} ${type}`] ?? [],
+    tls: async (host) => {
+      const info = opts.tls?.[host];
+      if (!info) throw new Error(`connect ECONNREFUSED ${host}`);
+      if (info instanceof Error) throw info;
+      return info;
+    },
+  };
 }
 
 export type TestCtx = Ctx & { fetch: ReturnType<typeof fakeFetch> };
@@ -104,6 +123,7 @@ export function testCtx(opts: TestCtxOptions = {}): TestCtx {
     store: new Store(':memory:'),
     auth: fakeAuth({ canWrite: config.allowWrite, ...opts.auth }),
     fetch,
+    net: fakeNet(opts),
     now: () => opts.now ?? new Date('2026-12-23T20:00:00Z'),
     sleep: async () => undefined,
   });

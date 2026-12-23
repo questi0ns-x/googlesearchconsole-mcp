@@ -17,6 +17,10 @@ export interface Config {
   oauthClientFile?: string;
   oauthClientJson?: string;
   dataState: 'final' | 'all';
+  /** Let site checks reach private and loopback addresses. */
+  allowPrivateHosts: boolean;
+  /** Optional key for PageSpeed Insights. */
+  pagespeedKey?: string;
 }
 
 const TRUTHY = new Set(['1', 'true', 'yes']);
@@ -62,6 +66,8 @@ export function loadConfig(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = p
     oauthClientFile: nonEmpty(env.GSC_OAUTH_CLIENT_FILE),
     oauthClientJson: nonEmpty(env.GSC_OAUTH_CLIENT_JSON),
     dataState,
+    allowPrivateHosts: flag(env.GSC_ALLOW_PRIVATE_HOSTS),
+    pagespeedKey: nonEmpty(env.PAGESPEED_API_KEY),
   };
 }
 

@@ -2,6 +2,7 @@ import path from 'node:path';
 import type { Config } from './config.js';
 import { createAuth, type AuthProvider } from './google/auth.js';
 import { GscClient } from './google/client.js';
+import { nodeNet, type Net } from './net/net.js';
 import { Store } from './store.js';
 
 /** Everything a tool may touch. Tools never read process.env themselves. */
@@ -12,6 +13,8 @@ export interface Ctx {
   client: GscClient;
   /** For non-Google requests (sitemaps, site checks). */
   fetch: typeof fetch;
+  /** DNS and TLS, for site checks and for refusing private hosts. */
+  net: Net;
   now: () => Date;
   /**
    * Asks the person to approve an action, when the connected client supports
@@ -24,6 +27,7 @@ export interface CtxDeps {
   store?: Store;
   auth?: AuthProvider;
   fetch?: typeof fetch;
+  net?: Net;
   now?: () => Date;
   sleep?: (ms: number) => Promise<void>;
 }
@@ -37,6 +41,7 @@ export function createCtx(config: Config, deps: CtxDeps = {}): Ctx {
     auth,
     client: new GscClient({ auth, fetch: doFetch, sleep: deps.sleep }),
     fetch: doFetch,
+    net: deps.net ?? nodeNet,
     now: deps.now ?? (() => new Date()),
   };
 }

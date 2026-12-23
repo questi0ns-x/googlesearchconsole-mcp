@@ -9,6 +9,7 @@ import { insightsTools } from './tools/insights.js';
 import { dropTools } from './tools/drop.js';
 import { inspectionTools } from './tools/inspection.js';
 import { sitemapsTools } from './tools/sitemaps.js';
+import { sitemapUrlsTools } from './tools/sitemapurls.js';
 import { sitesTools } from './tools/sites.js';
 import { systemTools } from './tools/system.js';
 import type { ToolDef, ToolResult } from './tools/types.js';
@@ -30,7 +31,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 /** Tool groups other than the system tools. Each task appends its group here. */
-export const featureTools: ToolDef[] = [...sitesTools, ...analyticsTools, ...compareTools, ...insightsTools, ...aiTools, ...dropTools, ...inspectionTools, ...sitemapsTools];
+export const featureTools: ToolDef[] = [...sitesTools, ...analyticsTools, ...compareTools, ...insightsTools, ...aiTools, ...dropTools, ...inspectionTools, ...sitemapsTools, ...sitemapUrlsTools];
 
 /** Every tool the server knows about, before tier filtering. */
 export const allTools: ToolDef[] = [...systemTools(() => []), ...featureTools];
