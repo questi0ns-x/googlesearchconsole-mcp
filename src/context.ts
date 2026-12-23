@@ -13,6 +13,11 @@ export interface Ctx {
   /** For non-Google requests (sitemaps, site checks). */
   fetch: typeof fetch;
   now: () => Date;
+  /**
+   * Asks the person to approve an action, when the connected client supports
+   * prompts. Set per tool call by the server; absent in tests and CLI use.
+   */
+  askUser?: (message: string) => Promise<'accepted' | 'declined' | 'unsupported'>;
 }
 
 export interface CtxDeps {

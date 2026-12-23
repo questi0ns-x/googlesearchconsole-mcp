@@ -2,6 +2,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { tierAllowed, type Tier } from './config.js';
 import type { Ctx } from './context.js';
 import { fail } from './format.js';
+import { sitesTools } from './tools/sites.js';
 import { systemTools } from './tools/system.js';
 import type { ToolDef, ToolResult } from './tools/types.js';
 import { VERSION } from './version.js';
@@ -20,13 +21,24 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 /** Tool groups other than the system tools. Each task appends its group here. */
-export const featureTools: ToolDef[] = [];
+export const featureTools: ToolDef[] = [...sitesTools];
 
 /** Every tool the server knows about, before tier filtering. */
 export const allTools: ToolDef[] = [...systemTools(() => []), ...featureTools];
 
 export function createServer(ctx: Ctx, tools?: ToolDef[]): McpServer {
   const server = new McpServer({ name: 'googlesearchconsole-mcp', version: VERSION }, { instructions: INSTRUCTIONS });
+
+  /** Prompts the person through the client, if the client can show prompts. */
+  const askUser = async (message: string): Promise<'accepted' | 'declined' | 'unsupported'> => {
+    if (!server.server.getClientCapabilities()?.elicitation) return 'unsupported';
+    try {
+      const answer = await server.server.elicitInput({ message, requestedSchema: { type: 'object', properties: {} } });
+      return answer.action === 'accept' ? 'accepted' : 'declined';
+    } catch {
+      return 'unsupported';
+    }
+  };
 
   const registered: string[] = [];
   const candidates = tools ?? [...systemTools(() => registered), ...featureTools];
@@ -45,7 +57,7 @@ export function createServer(ctx: Ctx, tools?: ToolDef[]): McpServer {
       async (args: Record<string, unknown>) => {
         let result: ToolResult;
         try {
-          result = await tool.handler(args as never, ctx);
+          result = await tool.handler(args as never, { ...ctx, askUser });
         } catch (err) {
           result = fail(err);
         }

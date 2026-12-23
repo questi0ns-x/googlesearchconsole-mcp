@@ -1,5 +1,12 @@
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { loadConfig, SCOPE_FULL, SCOPE_READONLY, type Config } from '../src/config.js';
+import { createCtx, type Ctx } from '../src/context.js';
 import type { AuthProvider, AuthState } from '../src/google/auth.js';
+import { createServer } from '../src/server.js';
+import { Store } from '../src/store.js';
+import type { ToolDef } from '../src/tools/types.js';
 
 export interface FakeCall {
   url: string;
@@ -40,7 +47,7 @@ export function fakeFetch(routes: FakeRoute[]): typeof fetch & { calls: FakeCall
   return Object.assign(f, { calls });
 }
 
-/** Shorthand route: method plus a substring of the URL. */
+/** Shorthand route: method plus a substring of the URL. A non-function reply is sent as JSON. */
 export function route(method: string, urlPart: string, respond: FakeRoute['respond'] | unknown): FakeRoute {
   return {
     match: (url, init) => (init.method ?? 'GET') === method && url.includes(urlPart),
@@ -79,13 +86,6 @@ export async function caught(promise: Promise<unknown>): Promise<any> {
   throw new Error('expected the promise to reject, but it resolved');
 }
 
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { createCtx, type Ctx } from '../src/context.js';
-import { createServer } from '../src/server.js';
-import { Store } from '../src/store.js';
-import type { ToolDef } from '../src/tools/types.js';
-
 export interface TestCtxOptions {
   env?: Record<string, string>;
   routes?: FakeRoute[];
@@ -93,8 +93,10 @@ export interface TestCtxOptions {
   now?: Date;
 }
 
+export type TestCtx = Ctx & { fetch: ReturnType<typeof fakeFetch> };
+
 /** A context wired to an in-memory store, fake auth and a fake fetch. */
-export function testCtx(opts: TestCtxOptions = {}): Ctx & { fetch: ReturnType<typeof fakeFetch> } {
+export function testCtx(opts: TestCtxOptions = {}): TestCtx {
   const config = testConfig(opts.env);
   const fetch = fakeFetch(opts.routes ?? []);
   const ctx = createCtx(config, {
@@ -104,14 +106,31 @@ export function testCtx(opts: TestCtxOptions = {}): Ctx & { fetch: ReturnType<ty
     now: () => opts.now ?? new Date('2026-12-23T20:00:00Z'),
     sleep: async () => undefined,
   });
-  return ctx as Ctx & { fetch: ReturnType<typeof fakeFetch> };
+  return ctx as TestCtx;
+}
+
+/** Calls that used a given HTTP method, for asserting nothing was written. */
+export function callsOf(ctx: TestCtx, method: string): FakeCall[] {
+  return ctx.fetch.calls.filter((c) => c.method === method);
+}
+
+export interface ConnectOptions {
+  /** When set, the client supports confirmation prompts and answers this way. */
+  elicit?: 'accept' | 'decline';
 }
 
 /** Connects an MCP client to a server built from the context. */
-export async function connect(ctx: Ctx, tools?: ToolDef[]): Promise<Client> {
+export async function connect(ctx: Ctx, tools?: ToolDef[], opts: ConnectOptions = {}): Promise<Client> {
   const server = createServer(ctx, tools);
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
-  const client = new Client({ name: 'test-client', version: '0.0.0' });
+  const client = new Client(
+    { name: 'test-client', version: '0.0.0' },
+    { capabilities: opts.elicit ? { elicitation: {} } : {} },
+  );
+  if (opts.elicit) {
+    const action = opts.elicit;
+    client.setRequestHandler(ElicitRequestSchema, async () => ({ action, content: {} }));
+  }
   await Promise.all([server.connect(serverSide), client.connect(clientSide)]);
   return client;
 }
