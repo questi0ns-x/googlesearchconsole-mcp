@@ -6,6 +6,7 @@ import { createCtx } from './context.js';
 import { GscError } from './errors.js';
 import { createAuth } from './google/auth.js';
 import { resolveSite } from './google/siteurl.js';
+import { startHttp } from './http.js';
 import { describeRun, isWatching, runWatch, startWatch } from './watch/watch.js';
 import { createServer } from './server.js';
 import { VERSION } from './version.js';
@@ -15,6 +16,8 @@ MCP server for Google Search Console.
 
 Usage:
   gsc-mcp                      Start the MCP server on stdio (what AI clients run)
+  gsc-mcp --http [--port 8787] [--host 127.0.0.1]
+                               Serve over HTTP at /mcp instead (needs GSC_MCP_HTTP_TOKEN)
   gsc-mcp auth [--profile p]   Sign in with Google and store the token
   gsc-mcp watch --site <property> [--budget 500] [--refresh]
                                Inspect the next batch of watched URLs (for cron or Task Scheduler)
@@ -34,6 +37,7 @@ Options:
   GSC_DATA_STATE               "all" (default, includes fresh data) or "final"
   GSC_ALLOW_PRIVATE_HOSTS=1    Let site checks reach private and loopback addresses
   PAGESPEED_API_KEY            Optional key for a higher PageSpeed Insights quota
+  GSC_MCP_HTTP_TOKEN           Secret that HTTP clients send as "Authorization: Bearer <token>"
   GSC_MCP_HOME                 Where tokens and the local database live
 `;
 
@@ -53,6 +57,9 @@ async function main(): Promise<number> {
         site: { type: 'string' },
         budget: { type: 'string' },
         refresh: { type: 'boolean' },
+        http: { type: 'boolean' },
+        port: { type: 'string' },
+        host: { type: 'string' },
       },
     });
   } catch (e) {
@@ -91,6 +98,15 @@ async function main(): Promise<number> {
     }
   }
 
+  let port = 8787;
+  if (values.port !== undefined) {
+    port = Number(values.port);
+    if (!Number.isInteger(port) || port < 0 || port > 65535) {
+      err('--port must be a whole number between 0 and 65535.');
+      return 2;
+    }
+  }
+
   const env = values.profile ? { ...process.env, GSC_PROFILE: values.profile } : process.env;
   const config = loadConfig(env);
 
@@ -115,6 +131,17 @@ async function main(): Promise<number> {
     const state = await createAuth(config).login();
     err(`Signed in (profile "${state.profile}"). Access: ${state.canWrite ? 'read and write' : 'read-only'}.`);
     return 0;
+  }
+
+  if (values.http) {
+    const host = values.host ?? '127.0.0.1';
+    const handle = await startHttp(createCtx(config), { port, host, token: config.httpToken, log: err });
+    err(`googlesearchconsole-mcp ${VERSION} listening on ${handle.url}`);
+    err('Clients must send the header "Authorization: Bearer <GSC_MCP_HTTP_TOKEN>".');
+    if (host !== '127.0.0.1' && host !== '::1' && host !== 'localhost') {
+      err('Warning: this address is reachable from other machines and the connection is not encrypted. Put an HTTPS reverse proxy in front of it.');
+    }
+    return -1;
   }
 
   const server = createServer(createCtx(config));

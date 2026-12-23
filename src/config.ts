@@ -21,6 +21,8 @@ export interface Config {
   allowPrivateHosts: boolean;
   /** Optional key for PageSpeed Insights. */
   pagespeedKey?: string;
+  /** Shared secret for HTTP mode. */
+  httpToken?: string;
 }
 
 const TRUTHY = new Set(['1', 'true', 'yes']);
@@ -68,6 +70,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = p
     dataState,
     allowPrivateHosts: flag(env.GSC_ALLOW_PRIVATE_HOSTS),
     pagespeedKey: nonEmpty(env.PAGESPEED_API_KEY),
+    httpToken: nonEmpty(env.GSC_MCP_HTTP_TOKEN),
   };
 }
 

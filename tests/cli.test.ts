@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -87,4 +87,41 @@ describe('cli', () => {
       await client.close();
     }
   });
+
+  it('refuses to serve over HTTP without a token, and rejects a bad port', () => {
+    const none = spawnSync(process.execPath, [cli, '--http'], { encoding: 'utf8', env: { ...process.env, GSC_MCP_HOME: home, GSC_MCP_HTTP_TOKEN: '' } });
+    expect(none.status).toBe(1);
+    expect(none.stderr).toContain('GSC_MCP_HTTP_TOKEN');
+    const port = spawnSync(process.execPath, [cli, '--http', '--port', 'abc'], { encoding: 'utf8', env: { ...process.env, GSC_MCP_HOME: home, GSC_MCP_HTTP_TOKEN: 'x'.repeat(32) } });
+    expect(port.status).toBe(2);
+    expect(port.stderr).toContain('--port');
+    expect(run(['--help']).stdout).toContain('--http');
+  });
+
+  it('serves over HTTP on the loopback address and never prints the token', async () => {
+    const token = 'cli-http-token-0123456789';
+    const child = spawn(process.execPath, [cli, '--http', '--port', '0'], { env: { ...process.env, GSC_MCP_HOME: home, GSC_MCP_HTTP_TOKEN: token } });
+    try {
+      let stderr = '';
+      const url = await new Promise<string>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(`no URL printed: ${stderr}`)), 15_000);
+        child.stderr.on('data', (chunk: Buffer) => {
+          stderr += chunk.toString();
+          const m = /http:\/\/127\.0\.0\.1:\d+\/mcp/.exec(stderr);
+          if (m) {
+            clearTimeout(timer);
+            resolve(m[0]);
+          }
+        });
+        child.on('exit', (code) => reject(new Error(`exited with ${code}: ${stderr}`)));
+      });
+      expect(stderr).not.toContain(token);
+      const denied = await fetch(url, { method: 'POST', body: '{}' });
+      expect(denied.status).toBe(401);
+      const health = await fetch(url.replace('/mcp', '/health'));
+      expect(await health.text()).toBe('ok');
+    } finally {
+      child.kill();
+    }
+  }, 30_000);
 });
