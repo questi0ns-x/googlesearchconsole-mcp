@@ -63,7 +63,12 @@ const PAGE_SIZE = 25_000;
 const PER_MINUTE = 1200;
 const MAX_PRINTED_ROWS = 1000;
 /** Search Console data normally settles within this many days. */
-const PROVISIONAL_DAYS = 3;
+export const PROVISIONAL_DAYS = 3;
+
+/** Whether a range ending on this date still includes days whose numbers can rise. */
+export function reachesProvisionalDays(endDate: string, now: Date): boolean {
+  return endDate >= addDays(pacificDay(now), -PROVISIONAL_DAYS);
+}
 const AI_TYPES = new Set(['web', 'webMultimodal', 'discover']);
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -332,7 +337,7 @@ export const analyticsTools: ToolDef[] = [
       const dataState = args.data_state ?? ctx.config.dataState;
       if (result.firstIncompleteDate) {
         notes.push(`Data from ${result.firstIncompleteDate} onward is provisional and can still change.`);
-      } else if (dataState !== 'final' && endDate >= addDays(pacificDay(ctx.now()), -PROVISIONAL_DAYS)) {
+      } else if (dataState !== 'final' && reachesProvisionalDays(endDate, ctx.now())) {
         // Google only names the exact date on date-grouped queries.
         notes.push(`The range includes the last ${PROVISIONAL_DAYS} days, whose numbers are provisional and usually rise. Use data_state: "final" for settled data only.`);
       }

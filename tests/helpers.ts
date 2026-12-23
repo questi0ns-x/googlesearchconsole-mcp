@@ -153,3 +153,36 @@ export async function call(
   const text = (res.content ?? []).map((c) => c.text ?? '').join('\n');
   return { text, isError: res.isError === true, data: res.structuredContent };
 }
+
+export interface AnalyticsBody {
+  startDate: string;
+  endDate: string;
+  dimensions: string[];
+  type: string;
+  scope?: string;
+  rowLimit: number;
+  startRow: number;
+  dimensionFilterGroups?: unknown;
+}
+
+/** One Search Analytics row as Google returns it. Position is omitted when not given. */
+export function gscRow(keys: string[], clicks: number, impressions: number, position?: number) {
+  return { keys, clicks, impressions, ctr: impressions ? clicks / impressions : 0, ...(position === undefined ? {} : { position }) };
+}
+
+/** Fake Search Analytics endpoint that answers from the request body. */
+export function analyticsRoute(rows: (body: AnalyticsBody) => unknown[] | Record<string, unknown>): FakeRoute {
+  return route('POST', '/searchAnalytics/query', (c: FakeCall) => {
+    const out = rows(c.body as AnalyticsBody);
+    return Response.json(Array.isArray(out) ? { rows: out } : out);
+  });
+}
+
+export const EXAMPLE_SITES = route('GET', '/webmasters/v3/sites', {
+  siteEntry: [{ siteUrl: 'sc-domain:example.com', permissionLevel: 'siteOwner' }],
+});
+
+/** Bodies of the Search Analytics requests made so far. */
+export function analyticsBodies(ctx: TestCtx): AnalyticsBody[] {
+  return ctx.fetch.calls.filter((c) => c.url.includes('/searchAnalytics/query')).map((c) => c.body as AnalyticsBody);
+}
