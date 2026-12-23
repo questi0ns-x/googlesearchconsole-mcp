@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-export type AuditOutcome = 'dry_run' | 'blocked' | 'success' | 'error';
+export type AuditOutcome = 'dry_run' | 'blocked' | 'attempt' | 'success' | 'error';
 
 export interface AuditEntry {
   tool: string;
@@ -52,6 +52,9 @@ export class Store {
   constructor(file: string) {
     if (file !== ':memory:') fs.mkdirSync(path.dirname(file), { recursive: true });
     this.db = new DatabaseSync(file);
+    // Several clients can run this server at once against the same file.
+    this.db.exec('PRAGMA busy_timeout = 5000');
+    if (file !== ':memory:') this.db.exec('PRAGMA journal_mode = WAL');
     this.migrate();
   }
 

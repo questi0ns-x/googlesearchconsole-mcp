@@ -93,8 +93,20 @@ export function systemTools(registered: () => string[]): ToolDef[] {
         if (before.mode === 'service_account') {
           return ok(`Nothing to do: the server uses the service account ${before.email}. Sign-in only applies to Google user accounts.`);
         }
-        const state = await ctx.auth.login();
-        return ok(['Signed in.', ...describeAuth(state)].join('\n'), state);
+        // Returning the link at once keeps this call short and works when the
+        // server cannot open a browser (remote or headless machines).
+        const { url, done } = await ctx.auth.beginLogin();
+        done.catch(() => undefined);
+        return ok(
+          [
+            'Sign-in started. A browser window should have opened on the machine running this server.',
+            'If it did not, ask the person to open this link on that machine (it redirects to 127.0.0.1 there):',
+            url,
+            '',
+            'The link is valid for 5 minutes. After they approve, call auth_status to confirm.',
+          ].join('\n'),
+          { url },
+        );
       },
     }),
   ];

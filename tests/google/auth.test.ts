@@ -213,3 +213,40 @@ describe('createAuth', () => {
     expect(`${err.message} ${err.action}`).toContain('GSC_OAUTH_CLIENT_FILE');
   });
 });
+
+describe('token cache', () => {
+  it('picks up a new sign-in made by another process', async () => {
+    const home = tempHome();
+    writeToken(home, 'default', SCOPE_READONLY);
+    const config = loadConfig({ GSC_MCP_HOME: home, GSC_OAUTH_CLIENT_JSON: CLIENT_JSON, GSC_ALLOW_WRITE: '1' });
+    let n = 0;
+    const fetch = recordingFetch(() => Response.json({ access_token: `access-${++n}`, expires_in: 3600 }));
+    const auth = createAuth(config, { fetch });
+    expect(await auth.accessToken()).toBe('access-1');
+    expect(await auth.accessToken()).toBe('access-1');
+    // `gsc-mcp auth` run in a terminal replaces the token file.
+    writeToken(home, 'default', SCOPE_FULL);
+    expect((await auth.state()).canWrite).toBe(true);
+    expect(await auth.accessToken()).toBe('access-2');
+  });
+});
+
+describe('beginLogin', () => {
+  it('returns the consent URL before the person has approved', async () => {
+    const config = loadConfig({ GSC_MCP_HOME: tempHome(), GSC_OAUTH_CLIENT_JSON: CLIENT_JSON });
+    const tokenFetch = recordingFetch(() =>
+      Response.json({ access_token: 'a', refresh_token: 'r', expires_in: 3600, scope: SCOPE_READONLY }),
+    );
+    const auth = createAuth(config, { fetch: tokenFetch, open: async () => undefined, log: () => undefined });
+    const { url, done } = await auth.beginLogin();
+    const authUrl = new URL(url);
+    expect(authUrl.hostname).toBe('accounts.google.com');
+    expect((await auth.state()).mode).toBe('none');
+
+    const redirect = new URL(authUrl.searchParams.get('redirect_uri')!);
+    redirect.searchParams.set('code', 'C');
+    redirect.searchParams.set('state', authUrl.searchParams.get('state')!);
+    await fetch(redirect);
+    expect((await done).mode).toBe('oauth');
+  });
+});

@@ -153,3 +153,13 @@ describe('pacificDay', () => {
     expect(pacificDay(new Date('2026-12-23T08:30:00Z'))).toBe('2026-12-23');
   });
 });
+
+describe('error bodies', () => {
+  it('never puts HTML markup in the message', async () => {
+    const fetch = sequence([() => new Response('<!DOCTYPE html><html lang=en><title>Error 502</title>', { status: 502 })]);
+    const err = await caught(client(fetch).c.request({ base: 'webmasters', method: 'GET', path: 'p' }));
+    expect(err.code).toBe('UPSTREAM');
+    expect(err.message).toContain('502');
+    expect(err.message).not.toMatch(/[<>]/);
+  });
+});

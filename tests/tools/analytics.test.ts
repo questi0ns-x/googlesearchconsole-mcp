@@ -258,3 +258,22 @@ describe('search_analytics tool', () => {
     expect(res.text).toMatch(/500 more rows not shown/);
   });
 });
+
+describe('provisional data without metadata', () => {
+  const plain = queryRoute(() => ({ rows: [row(['seo tips'], 30, 1000, 4.26)] }));
+
+  it('warns when the range reaches the last few days', async () => {
+    const ctx = testCtx({ routes: [sitesRoute, plain], now: NOW });
+    const res = await call(await connect(ctx), 'search_analytics', { site: 'example.com' });
+    expect(res.text).toMatch(/provisional/);
+  });
+
+  it('stays quiet for an old range or settled data', async () => {
+    const ctx = testCtx({ routes: [sitesRoute, plain], now: NOW });
+    const client = await connect(ctx);
+    const old = await call(client, 'search_analytics', { site: 'example.com', start_date: '2026-10-01', end_date: '2026-10-31' });
+    expect(old.text).not.toMatch(/provisional/);
+    const settled = await call(client, 'search_analytics', { site: 'example.com', data_state: 'final' });
+    expect(settled.text).not.toMatch(/provisional/);
+  });
+});

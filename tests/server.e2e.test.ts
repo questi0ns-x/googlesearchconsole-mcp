@@ -93,3 +93,13 @@ describe('auth_status', () => {
     expect(res.text).toContain('gsc-mcp auth');
   });
 });
+
+describe('auth_login', () => {
+  it('hands the consent URL back straight away instead of waiting for approval', async () => {
+    const ctx = testCtx({ auth: { mode: 'none', grantedScopes: [] } });
+    const res = await call(await connect(ctx), 'auth_login');
+    expect(res.isError).toBe(false);
+    expect(res.text).toContain('https://accounts.google.com/o/oauth2/v2/auth?fake=1');
+    expect(res.text).toContain('auth_status');
+  });
+});

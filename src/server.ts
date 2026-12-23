@@ -13,6 +13,8 @@ import { VERSION } from './version.js';
 const INSTRUCTIONS =
   'Google Search Console access. Start with list_sites to get exact property identifiers (domain properties look like "sc-domain:example.com"). Dates are in Pacific Time and the most recent days are provisional. Write and destructive tools only exist when the operator enabled them; get_capabilities explains what is on.';
 
+const PROMPT_TIMEOUT_MS = 10 * 60 * 1000;
+
 function annotations(tier: Tier) {
   if (tier === 'read') return { readOnlyHint: true, openWorldHint: true };
   if (tier === 'write') return { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true };
@@ -35,11 +37,17 @@ export function createServer(ctx: Ctx, tools?: ToolDef[]): McpServer {
   /** Prompts the person through the client, if the client can show prompts. */
   const askUser = async (message: string): Promise<'accepted' | 'declined' | 'unsupported'> => {
     if (!server.server.getClientCapabilities()?.elicitation) return 'unsupported';
+    // The client said it can ask the person, so from here only an explicit
+    // "accept" lets the action through: a timeout, a crash or a closed
+    // dialog all count as "no".
     try {
-      const answer = await server.server.elicitInput({ message, requestedSchema: { type: 'object', properties: {} } });
+      const answer = await server.server.elicitInput(
+        { message, requestedSchema: { type: 'object', properties: {} } },
+        { timeout: PROMPT_TIMEOUT_MS },
+      );
       return answer.action === 'accept' ? 'accepted' : 'declined';
     } catch {
-      return 'unsupported';
+      return 'declined';
     }
   };
 

@@ -95,3 +95,12 @@ describe('listSites', () => {
     expect(ctx.fetch.calls).toHaveLength(1);
   });
 });
+
+describe('listSites cache across tool calls', () => {
+  it('survives the per-call copy of the context', async () => {
+    const ctx = ctxWithSites();
+    await listSites({ ...ctx });
+    await listSites({ ...ctx });
+    expect(ctx.fetch.calls).toHaveLength(1);
+  });
+});

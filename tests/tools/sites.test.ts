@@ -157,3 +157,43 @@ describe('add_site', () => {
     expect(callsOf(ctx, 'PUT')).toHaveLength(0);
   });
 });
+
+describe('destructive actions fail closed', () => {
+  it('does not delete when the confirmation prompt breaks', async () => {
+    const ctx = testCtx({ env: DESTRUCTIVE, routes: routes() });
+    const client = await connect(ctx, undefined, { elicit: 'throw' });
+    const res = await call(client, 'delete_site', { site: 'example.com', confirm: 'sc-domain:example.com' });
+    expect(res.isError).toBe(true);
+    expect(callsOf(ctx, 'DELETE')).toHaveLength(0);
+    expect(ctx.store.auditTail(1)[0]!.outcome).toBe('blocked');
+  });
+
+  it('writes an attempt row before the change and a success row after', async () => {
+    const ctx = testCtx({ env: DESTRUCTIVE, routes: routes() });
+    await call(await connect(ctx), 'delete_site', { site: 'example.com', confirm: 'sc-domain:example.com' });
+    expect(ctx.store.auditTail(2).map((r) => r.outcome)).toEqual(['success', 'attempt']);
+  });
+
+  it('still reports success when the audit log fails after the change', async () => {
+    const ctx = testCtx({ env: DESTRUCTIVE, routes: routes() });
+    const real = ctx.store.audit.bind(ctx.store);
+    ctx.store.audit = (entry) => {
+      if (entry.outcome === 'success') throw new Error('database is locked');
+      real(entry);
+    };
+    const res = await call(await connect(ctx), 'delete_site', { site: 'example.com', confirm: 'sc-domain:example.com' });
+    expect(res.isError).toBe(false);
+    expect(res.text).toContain('Deleted');
+    expect(callsOf(ctx, 'DELETE')).toHaveLength(1);
+  });
+
+  it('does not make the change when the attempt cannot be recorded', async () => {
+    const ctx = testCtx({ env: DESTRUCTIVE, routes: routes() });
+    ctx.store.audit = () => {
+      throw new Error('database is locked');
+    };
+    const res = await call(await connect(ctx), 'delete_site', { site: 'example.com', confirm: 'sc-domain:example.com' });
+    expect(res.isError).toBe(true);
+    expect(callsOf(ctx, 'DELETE')).toHaveLength(0);
+  });
+});

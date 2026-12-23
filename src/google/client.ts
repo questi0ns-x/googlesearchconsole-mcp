@@ -77,7 +77,8 @@ function toError(status: number, text: string): GscError {
         'Wait about 15 minutes before retrying, and narrow the date range or drop the page/query grouping.',
       );
     default: {
-      const snippet = (message ?? text.replace(/\s+/g, ' ').trim()).slice(0, MAX_UPSTREAM_TEXT);
+      // Only Google's own JSON message is safe to show; an HTML error page is not.
+      const snippet = (message ?? '').slice(0, MAX_UPSTREAM_TEXT);
       return new GscError('UPSTREAM', `Google returned HTTP ${status}${snippet ? `: ${snippet}` : ''}`, 'Try again shortly.');
     }
   }

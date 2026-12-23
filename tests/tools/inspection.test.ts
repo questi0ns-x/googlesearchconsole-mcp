@@ -141,3 +141,23 @@ describe('inspect_url tool', () => {
     expect(res.text).toContain('sc-domain:example.com');
   });
 });
+
+describe('partially indexed pages', () => {
+  it('does not call an indexed page "not indexed"', async () => {
+    const ctx = testCtx({
+      routes: [sitesRoute, inspectRoute(status({ verdict: 'PARTIAL', coverageState: 'Indexed, though blocked by robots.txt', robotsTxtState: 'DISALLOWED' }))],
+    });
+    const res = await call(await connect(ctx), 'inspect_url', { site: 'example.com', url: 'https://example.com/a' });
+    expect(res.text).not.toMatch(/is not indexed/);
+    expect(res.text).toMatch(/is indexed, with issues/);
+    expect(res.text).toMatch(/robots\.txt/);
+  });
+
+  it('keeps the inspection result when the quota counter cannot be saved', async () => {
+    const ctx = testCtx({ routes: [inspectRoute(indexed)] });
+    ctx.store.quotaAdd = () => {
+      throw new Error('database is locked');
+    };
+    expect((await inspectUrl(SITE, 'https://example.com/a', ctx)).verdict).toBe('PASS');
+  });
+});

@@ -1,6 +1,7 @@
 import { tierAllowed } from '../config.js';
 import type { Ctx } from '../context.js';
 import { GscError } from '../errors.js';
+import type { AuditOutcome } from '../store.js';
 
 export interface GuardedWriteOptions<T> {
   tool: string;
@@ -31,8 +32,16 @@ const PLATFORM_PREFIX = 'sc-creator-profile:';
  * Every outcome is written to the audit log.
  */
 export async function guardedWrite<T>(ctx: Ctx, opts: GuardedWriteOptions<T>): Promise<GuardedWriteResult<T>> {
-  const record = (outcome: 'dry_run' | 'blocked' | 'success' | 'error', detail?: string) =>
+  const record = (outcome: AuditOutcome, detail?: string) =>
     ctx.store.audit({ tool: opts.tool, site: opts.site, target: opts.target, outcome, detail });
+  /** For rows written after the change: a logging failure must not alter what is reported. */
+  const recordAfter = (outcome: AuditOutcome, detail?: string) => {
+    try {
+      record(outcome, detail);
+    } catch (err) {
+      process.stderr.write(`gsc-mcp: could not write the audit log (${err instanceof Error ? err.message : String(err)})\n`);
+    }
+  };
   const block = (err: GscError): never => {
     record('blocked', err.message);
     throw err;
@@ -82,14 +91,18 @@ export async function guardedWrite<T>(ctx: Ctx, opts: GuardedWriteOptions<T>): P
     }
   }
 
+  // Recorded before the change, and required: no trace, no change.
+  record('attempt');
+
+  let result: T;
   try {
-    const result = await opts.run();
-    record('success');
-    return { dryRun: false, result };
+    result = await opts.run();
   } catch (err) {
-    record('error', err instanceof Error ? err.message : String(err));
+    recordAfter('error', err instanceof Error ? err.message : String(err));
     throw err;
   }
+  recordAfter('success');
+  return { dryRun: false, result };
 }
 
 export function describeDryRun(request: { method: string; url: string }): string {

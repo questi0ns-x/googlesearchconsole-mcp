@@ -67,6 +67,7 @@ export function fakeAuth(overrides: Partial<AuthState> = {}): AuthProvider {
     state: async () => state,
     accessToken: async () => 'test-access-token',
     login: async () => state,
+    beginLogin: async () => ({ url: 'https://accounts.google.com/o/oauth2/v2/auth?fake=1', done: new Promise<AuthState>(() => undefined) }),
     profiles: () => [state.profile],
   };
 }
@@ -116,7 +117,7 @@ export function callsOf(ctx: TestCtx, method: string): FakeCall[] {
 
 export interface ConnectOptions {
   /** When set, the client supports confirmation prompts and answers this way. */
-  elicit?: 'accept' | 'decline';
+  elicit?: 'accept' | 'decline' | 'throw';
 }
 
 /** Connects an MCP client to a server built from the context. */
@@ -129,7 +130,10 @@ export async function connect(ctx: Ctx, tools?: ToolDef[], opts: ConnectOptions 
   );
   if (opts.elicit) {
     const action = opts.elicit;
-    client.setRequestHandler(ElicitRequestSchema, async () => ({ action, content: {} }));
+    client.setRequestHandler(ElicitRequestSchema, async () => {
+      if (action === 'throw') throw new Error('prompt UI crashed');
+      return { action, content: {} };
+    });
   }
   await Promise.all([server.connect(serverSide), client.connect(clientSide)]);
   return client;

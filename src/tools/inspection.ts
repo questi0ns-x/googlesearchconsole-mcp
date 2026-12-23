@@ -95,7 +95,11 @@ export async function inspectUrl(site: string, url: string, ctx: Ctx, opts: { la
     limitKey: inspectBucket(site),
     perMinute: INSPECT_PER_MIN,
   });
-  ctx.store.quotaAdd(inspectBucket(site), day, 1);
+  try {
+    ctx.store.quotaAdd(inspectBucket(site), day, 1);
+  } catch {
+    // The inspection is already paid for; losing the counter must not lose the result.
+  }
 
   const result = res?.inspectionResult ?? {};
   const index = result.indexStatusResult ?? {};
@@ -155,16 +159,24 @@ export function likelyCause(s: InspectionSummary): string | null {
   return null;
 }
 
+/** Google's coverage text is the ground truth for "is it in the index". */
+export function isIndexed(s: InspectionSummary): boolean {
+  if (s.verdict === 'PASS') return true;
+  return /^(submitted and indexed|indexed)/i.test(s.coverageState ?? '');
+}
+
 function describe(site: string, s: InspectionSummary): string {
   const headline =
     s.verdict === 'PASS'
       ? `${s.url} is indexed.`
-      : s.verdict === 'UNKNOWN'
-        ? `Google returned no index status for ${s.url}.`
-        : `${s.url} is not indexed.`;
+      : isIndexed(s)
+        ? `${s.url} is indexed, with issues.`
+        : s.verdict === 'UNKNOWN'
+          ? `Google returned no index status for ${s.url}.`
+          : `${s.url} is not indexed.`;
   const lines = [headline, `Property: ${site}`, `Coverage: ${s.coverageState ?? '–'}`];
   const cause = likelyCause(s);
-  if (cause) lines.push(`Likely cause: ${cause}`);
+  if (cause) lines.push(`${isIndexed(s) ? 'Issue' : 'Likely cause'}: ${cause}`);
   lines.push(
     `Last crawl: ${s.lastCrawlTime ?? 'never'}${s.crawledAs ? ` (as ${s.crawledAs.toLowerCase()})` : ''}`,
     `Fetch: ${s.pageFetchState ?? '–'} · robots.txt: ${s.robotsTxtState ?? '–'} · indexing: ${s.indexingState ?? '–'}`,

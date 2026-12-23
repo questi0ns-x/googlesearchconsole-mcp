@@ -62,6 +62,8 @@ export interface AnalyticsResult {
 const PAGE_SIZE = 25_000;
 const PER_MINUTE = 1200;
 const MAX_PRINTED_ROWS = 1000;
+/** Search Console data normally settles within this many days. */
+const PROVISIONAL_DAYS = 3;
 const AI_TYPES = new Set(['web', 'webMultimodal', 'discover']);
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -326,8 +328,12 @@ export const analyticsTools: ToolDef[] = [
       if (sorted.length > printed.length) {
         notes.push(`${int(sorted.length - printed.length)} more rows not shown here; filter or group more narrowly to see them.`);
       }
+      const dataState = args.data_state ?? ctx.config.dataState;
       if (result.firstIncompleteDate) {
         notes.push(`Data from ${result.firstIncompleteDate} onward is provisional and can still change.`);
+      } else if (dataState !== 'final' && endDate >= addDays(pacificDay(ctx.now()), -PROVISIONAL_DAYS)) {
+        // Google only names the exact date on date-grouped queries.
+        notes.push(`The range includes the last ${PROVISIONAL_DAYS} days, whose numbers are provisional and usually rise. Use data_state: "final" for settled data only.`);
       }
       if (args.dimensions.includes('query') && args.scope === 'overall') {
         notes.push('Query rows exclude anonymised queries, so they can sum to less than the property total.');

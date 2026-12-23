@@ -27,7 +27,7 @@ Write and destructive tools are not even visible to the AI unless you turn them 
 
 ## Requirements
 
-- Node.js 22.5 or newer
+- Node.js 22.13 or newer
 - A Google account with access to at least one Search Console property
 - A Google Cloud project (free) to create credentials in
 

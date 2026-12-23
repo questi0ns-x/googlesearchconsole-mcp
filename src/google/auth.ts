@@ -20,7 +20,10 @@ export interface AuthState {
 export interface AuthProvider {
   state(): Promise<AuthState>;
   accessToken(): Promise<string>;
+  /** Signs in and waits for the person to approve in the browser. */
   login(opts?: { openBrowser?: boolean }): Promise<AuthState>;
+  /** Starts a sign-in and returns the consent URL at once; `done` settles when it finishes. */
+  beginLogin(opts?: { openBrowser?: boolean }): Promise<{ url: string; done: Promise<AuthState> }>;
   profiles(): string[];
 }
 
@@ -187,7 +190,8 @@ export function createAuth(config: Config, deps: AuthDeps = {}): AuthProvider {
   const log = deps.log ?? ((line: string) => process.stderr.write(`${line}\n`));
   const tokenFile = tokenPath(config, config.profile);
 
-  let cached: { token: string; expiresAt: number } | undefined;
+  /** `key` ties the cached token to the credential it came from. */
+  let cached: { token: string; expiresAt: number; key: string } | undefined;
 
   /** POSTs a form to a token endpoint. Never echoes the response body. */
   async function tokenRequest(uri: string, form: Record<string, string>): Promise<{ status: number; body: TokenResponse }> {
@@ -205,9 +209,9 @@ export function createAuth(config: Config, deps: AuthDeps = {}): AuthProvider {
     return { status: res.status, body };
   }
 
-  function remember(body: TokenResponse): string {
+  function remember(body: TokenResponse, key: string): string {
     const token = body.access_token as string;
-    cached = { token, expiresAt: now() + ((body.expires_in ?? 3600) - 60) * 1000 };
+    cached = { token, expiresAt: now() + ((body.expires_in ?? 3600) - 60) * 1000, key };
     return token;
   }
 
@@ -238,7 +242,7 @@ export function createAuth(config: Config, deps: AuthDeps = {}): AuthProvider {
         'Check that the key is still active and that the Search Console API is enabled in its project.',
       );
     }
-    return remember(body);
+    return remember(body, saKey(sa));
   }
 
   async function refreshToken(client: OAuthClient, stored: StoredToken): Promise<string> {
@@ -254,7 +258,7 @@ export function createAuth(config: Config, deps: AuthDeps = {}): AuthProvider {
       const reason = body.error ?? `HTTP ${status}`;
       throw new GscError('NOT_AUTHENTICATED', `Google did not accept the stored sign-in (${reason}).`, LOGIN_HINT);
     }
-    return remember(body);
+    return remember(body, oauthKey(stored));
   }
 
   function oauthState(stored: StoredToken): AuthState {
@@ -278,12 +282,21 @@ export function createAuth(config: Config, deps: AuthDeps = {}): AuthProvider {
     return { mode: 'none', profile: config.profile, grantedScopes: [], canWrite: false };
   }
 
+  const saKey = (sa: ServiceAccount) => `sa:${sa.client_email}:${config.scopes.join(' ')}`;
+  const oauthKey = (t: StoredToken) => `oauth:${crypto.createHash('sha256').update(`${t.refresh_token}|${t.scope}`).digest('hex')}`;
+  const fresh = (key: string) => (cached && cached.key === key && cached.expiresAt > now() ? cached.token : undefined);
+
   async function accessToken(): Promise<string> {
-    if (cached && cached.expiresAt > now()) return cached.token;
+    // The credential is re-read every time so a sign-in made elsewhere
+    // (`gsc-mcp auth` in a terminal) takes effect without a restart.
     const sa = loadServiceAccount(config);
-    if (sa) return serviceAccountToken(sa);
+    if (sa) return fresh(saKey(sa)) ?? serviceAccountToken(sa);
 
     const stored = readStoredToken(tokenFile);
+    if (stored) {
+      const hit = fresh(oauthKey(stored));
+      if (hit) return hit;
+    }
     if (!stored) {
       throw new GscError('NOT_AUTHENTICATED', 'No Google credentials are configured.', `${LOGIN_HINT} ${CLIENT_HINT}`);
     }
@@ -301,7 +314,7 @@ export function createAuth(config: Config, deps: AuthDeps = {}): AuthProvider {
     return refreshToken(client, stored);
   }
 
-  async function login(opts: { openBrowser?: boolean } = {}): Promise<AuthState> {
+  async function beginLogin(opts: { openBrowser?: boolean } = {}): Promise<{ url: string; done: Promise<AuthState> }> {
     if (loadServiceAccount(config)) {
       throw new GscError(
         'INVALID_ARGUMENT',
@@ -373,38 +386,54 @@ export function createAuth(config: Config, deps: AuthDeps = {}): AuthProvider {
       code_challenge_method: 'S256',
     }).toString();
 
-    try {
-      log(`Open this URL to sign in with Google:\n${authUrl.toString()}`);
-      if (opts.openBrowser !== false) await open(authUrl.toString());
-      const code = await codePromise;
-
-      const { status, body } = await tokenRequest(client.token_uri, {
-        grant_type: 'authorization_code',
-        code,
-        code_verifier: verifier,
-        client_id: client.client_id,
-        client_secret: client.client_secret,
-        redirect_uri: redirectUri,
-      });
-      if (!body.access_token || !body.refresh_token) {
-        throw new GscError(
-          'NOT_AUTHENTICATED',
-          `Google did not return a usable sign-in (${body.error ?? `HTTP ${status}`}).`,
-          LOGIN_HINT,
-        );
+    const finish = async (): Promise<AuthState> => {
+      try {
+        const code = await codePromise;
+        const { status, body } = await tokenRequest(client.token_uri, {
+          grant_type: 'authorization_code',
+          code,
+          code_verifier: verifier,
+          client_id: client.client_id,
+          client_secret: client.client_secret,
+          redirect_uri: redirectUri,
+        });
+        if (!body.access_token || !body.refresh_token) {
+          throw new GscError(
+            'NOT_AUTHENTICATED',
+            `Google did not return a usable sign-in (${body.error ?? `HTTP ${status}`}).`,
+            LOGIN_HINT,
+          );
+        }
+        const stored: StoredToken = {
+          refresh_token: body.refresh_token,
+          scope: body.scope ?? config.scopes.join(' '),
+          client_id: client.client_id,
+        };
+        writeStoredToken(tokenFile, stored);
+        remember(body, oauthKey(stored));
+        return oauthState(stored);
+      } finally {
+        server.close();
+        server.closeAllConnections();
       }
-      const stored: StoredToken = {
-        refresh_token: body.refresh_token,
-        scope: body.scope ?? config.scopes.join(' '),
-        client_id: client.client_id,
-      };
-      writeStoredToken(tokenFile, stored);
-      remember(body);
-      return oauthState(stored);
-    } finally {
-      server.close();
-      server.closeAllConnections();
+    };
+    const done = finish();
+    // The caller may not be awaiting yet when a failure arrives.
+    done.catch(() => undefined);
+
+    log(`Open this URL to sign in with Google:\n${authUrl.toString()}`);
+    if (opts.openBrowser !== false) {
+      try {
+        await open(authUrl.toString());
+      } catch {
+        // The URL is returned and logged, so it can be opened by hand.
+      }
     }
+    return { url: authUrl.toString(), done };
+  }
+
+  async function login(opts: { openBrowser?: boolean } = {}): Promise<AuthState> {
+    return (await beginLogin(opts)).done;
   }
 
   function profiles(): string[] {
@@ -420,5 +449,5 @@ export function createAuth(config: Config, deps: AuthDeps = {}): AuthProvider {
     }
   }
 
-  return { state, accessToken, login, profiles };
+  return { state, accessToken, login, beginLogin, profiles };
 }
