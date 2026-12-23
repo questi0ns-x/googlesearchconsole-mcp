@@ -4,7 +4,7 @@ An open-source [MCP](https://modelcontextprotocol.io) server that connects any A
 
 It runs on your machine with your own Google credentials. There are no usage quotas beyond Google's own, and your data and tokens never leave your computer.
 
-> **Status:** phase 1 of 7. The core tools below work. Analysis tools, index monitoring, site checks, notes and playbooks are on the [roadmap](#roadmap).
+> **Status:** phases 1 and 2 of 7. The core and analysis tools below work. Index monitoring, site checks, notes and playbooks are on the [roadmap](#roadmap).
 
 ## Tools
 
@@ -13,6 +13,10 @@ It runs on your machine with your own Google credentials. There are no usage quo
 | `list_sites` | Every property the account can access, with type and permission | read |
 | `get_site` | Details of one property | read |
 | `search_analytics` | Clicks, impressions, CTR and position by query, page, country, device, date, hour or search appearance. Regex and brand/non-brand filters, every search type, AI Overviews + AI Mode scope, automatic paging, client-side sorting | read |
+| `compare_periods` | Two date ranges side by side: totals, an exact split of the click change into impressions versus CTR, and the pages, queries, countries or devices that moved most, including new and lost ones | read |
+| `search_insights` | Striking-distance queries, queries with a CTR far below the site's own average, cannibalisation, rising and falling pages, content decay, content gap candidates — each with its evidence | read |
+| `ai_performance` | Clicks and impressions from AI Overviews and AI Mode against the previous period, by page, country, device or day | read |
+| `diagnose_traffic_drop` | Size of a drop, impressions versus CTR, the day it started, what lost the most and its share of the loss, index status of the worst pages, and a reading of the likely cause | read |
 | `inspect_url` | Index status of a URL: indexed or not and why, last crawl, robots and noindex state, declared vs Google-chosen canonical, sitemaps, rich result issues | read |
 | `list_sitemaps` | Submitted sitemaps with status, errors, warnings and URL counts | read |
 | `get_sitemap` | Details of one sitemap | read |
@@ -127,6 +131,15 @@ A service account takes precedence over a stored OAuth sign-in when both are con
 
 After enabling write access, run `gsc-mcp auth` again so Google grants the wider scope.
 
+## How the analysis tools stay honest
+
+- Every figure is either reported by Google or computed from Google's figures by arithmetic the output names. No external CTR curves, no made-up search volumes.
+- A click change is split exactly: `Δclicks = Δimpressions × mean(CTR) + ΔCTR × mean(impressions)`. Position is shown as context, never given a share.
+- "Missed clicks" in the low-CTR insight is an estimate against **your own** average CTR at the same position, and is labelled as such.
+- Content gap candidates come from a heuristic and say so.
+- Comparisons warn when the later period includes the last three days, whose numbers are still rising and can look like a drop.
+- Breakdowns use Google's top 25,000 rows by clicks per period and say when that cap was reached.
+
 ## What the Search Console API cannot do
 
 Google's public API covers properties, sitemaps, search performance and URL inspection. It has **no** endpoint for requesting indexing of ordinary pages, URL removals, disavowing links, managing users, the links report, or the Page indexing report. This server does not pretend otherwise. The Page indexing report will be rebuilt from URL inspections in phase 3.
@@ -136,7 +149,7 @@ Limits set by Google: 2,000 URL inspections per property per day, 25,000 rows pe
 ## Roadmap
 
 1. **Core** — properties, performance, URL inspection, sitemaps, guarded writes. *Done.*
-2. **Analysis** — period comparison, striking-distance queries, low-CTR pages, cannibalisation, content decay, AI performance, traffic-drop diagnosis.
+2. **Analysis** — period comparison, striking-distance queries, low-CTR queries, cannibalisation, content decay, AI performance, traffic-drop diagnosis. *Done.*
 3. **Index Watch** — background inspection of sitemap URLs and a rebuilt Page indexing report with history.
 4. **Site checks** — DNS, redirects, robots.txt, TLS, on-page checks, PageSpeed and Core Web Vitals.
 5. **Memory and playbooks** — per-property notes and SEO playbooks as MCP prompts.
