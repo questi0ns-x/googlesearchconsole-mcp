@@ -1,0 +1,159 @@
+# googlesearchconsole-mcp
+
+An open-source [MCP](https://modelcontextprotocol.io) server that connects any AI client — Claude Desktop, Claude Code, Cursor and others — to Google Search Console.
+
+It runs on your machine with your own Google credentials. There are no usage quotas beyond Google's own, and your data and tokens never leave your computer.
+
+> **Status:** phase 1 of 7. The core tools below work. Analysis tools, index monitoring, site checks, notes and playbooks are on the [roadmap](#roadmap).
+
+## Tools
+
+| Tool | What it does | Tier |
+| --- | --- | --- |
+| `list_sites` | Every property the account can access, with type and permission | read |
+| `get_site` | Details of one property | read |
+| `search_analytics` | Clicks, impressions, CTR and position by query, page, country, device, date, hour or search appearance. Regex and brand/non-brand filters, every search type, AI Overviews + AI Mode scope, automatic paging, client-side sorting | read |
+| `inspect_url` | Index status of a URL: indexed or not and why, last crawl, robots and noindex state, declared vs Google-chosen canonical, sitemaps, rich result issues | read |
+| `list_sitemaps` | Submitted sitemaps with status, errors, warnings and URL counts | read |
+| `get_sitemap` | Details of one sitemap | read |
+| `get_capabilities` | What is enabled, which account is signed in, today's inspection quota | read |
+| `auth_status`, `auth_login` | Check or start the Google sign-in | read |
+| `submit_sitemap` | Submit or re-submit a sitemap | write |
+| `delete_sitemap` | Remove a sitemap submission | destructive |
+| `add_site` | Add a property (unverified until you verify it) | destructive |
+| `delete_site` | Remove a property from the account | destructive |
+
+Write and destructive tools are not even visible to the AI unless you turn them on. See [Safety](#safety).
+
+## Requirements
+
+- Node.js 22.5 or newer
+- A Google account with access to at least one Search Console property
+- A Google Cloud project (free) to create credentials in
+
+## Setup
+
+### 1. Create Google credentials
+
+In the [Google Cloud Console](https://console.cloud.google.com/):
+
+1. Create a project, or pick an existing one.
+2. Enable the **Google Search Console API** (APIs & Services > Library).
+3. Choose one of the two credential types.
+
+**Option A — OAuth (your own Google account).** Best for personal use.
+
+1. APIs & Services > OAuth consent screen: configure it, and add your Google account as a test user.
+2. APIs & Services > Credentials > Create credentials > OAuth client ID > **Desktop app**.
+3. Download the JSON file and keep it somewhere private, outside any git repository.
+
+**Option B — Service account.** Best for servers and automation.
+
+1. IAM & Admin > Service accounts > Create service account, then create a JSON key for it.
+2. In Search Console, open each property > Settings > Users and permissions > Add user, and add the service account's email address.
+
+### 2. Sign in (OAuth only)
+
+```bash
+GSC_OAUTH_CLIENT_FILE=/path/to/client_secret.json npx -y github:questi0ns-x/googlesearchconsole-mcp auth
+```
+
+On Windows PowerShell:
+
+```powershell
+$env:GSC_OAUTH_CLIENT_FILE = 'C:\path\to\client_secret.json'
+npx -y github:questi0ns-x/googlesearchconsole-mcp auth
+```
+
+A browser window opens for Google's consent screen. The resulting token is stored in the config directory (see [Environment variables](#environment-variables)).
+
+### 3. Add the server to your AI client
+
+**Claude Code**
+
+```bash
+claude mcp add search-console \
+  -e GSC_OAUTH_CLIENT_FILE=/path/to/client_secret.json \
+  -- npx -y github:questi0ns-x/googlesearchconsole-mcp
+```
+
+**Claude Desktop** (`claude_desktop_config.json`) and **Cursor** (`~/.cursor/mcp.json`)
+
+```json
+{
+  "mcpServers": {
+    "search-console": {
+      "command": "npx",
+      "args": ["-y", "github:questi0ns-x/googlesearchconsole-mcp"],
+      "env": {
+        "GSC_OAUTH_CLIENT_FILE": "/path/to/client_secret.json"
+      }
+    }
+  }
+}
+```
+
+With a service account, replace the variable with `GSC_SERVICE_ACCOUNT_FILE` and skip step 2.
+
+Then ask your AI: *"List my Search Console properties."*
+
+## Environment variables
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `GSC_OAUTH_CLIENT_FILE` | – | Path to the OAuth desktop client JSON |
+| `GSC_OAUTH_CLIENT_JSON` | – | The same JSON, inline (wins over the file) |
+| `GSC_SERVICE_ACCOUNT_FILE` | – | Path to a service account key |
+| `GSC_SERVICE_ACCOUNT_JSON` | – | The same key, inline (wins over the file) |
+| `GSC_ALLOW_WRITE` | off | `1` enables `submit_sitemap` and requests write access from Google |
+| `GSC_ALLOW_DESTRUCTIVE` | off | `1` also enables `delete_sitemap`, `add_site`, `delete_site` |
+| `GSC_PROFILE` | `default` | Which stored Google sign-in to use. Run `gsc-mcp auth --profile name` to add one |
+| `GSC_DATA_STATE` | `all` | `all` includes the latest provisional days; `final` only settled data |
+| `GSC_MCP_HOME` | see below | Directory for tokens and the local database |
+
+Config directory: `%LOCALAPPDATA%\gsc-mcp` on Windows, `$XDG_CONFIG_HOME/gsc-mcp` or `~/.config/gsc-mcp` elsewhere.
+
+A service account takes precedence over a stored OAuth sign-in when both are configured.
+
+## Safety
+
+- **Read-only by default.** The server asks Google for the read-only scope, and write tools are not registered.
+- **Three tiers.** `read` is always on. `GSC_ALLOW_WRITE=1` adds sitemap submission. `GSC_ALLOW_DESTRUCTIVE=1` adds deletions and property changes.
+- **Deletions need the exact target.** `delete_site` and `delete_sitemap` refuse to run unless `confirm` equals the exact identifier being deleted. Clients that support MCP prompts also ask you directly.
+- **`dry_run`** on every write shows the request without sending it.
+- **Audit log.** Every write attempt — previewed, blocked, done or failed — is recorded in the local database.
+- **Scopes are never widened silently.** If you enable write tools after signing in read-only, they fail with the exact step to re-authorise, and read tools keep working.
+- **Secrets stay local.** Tokens are stored with owner-only permissions and never appear in tool output or logs.
+
+After enabling write access, run `gsc-mcp auth` again so Google grants the wider scope.
+
+## What the Search Console API cannot do
+
+Google's public API covers properties, sitemaps, search performance and URL inspection. It has **no** endpoint for requesting indexing of ordinary pages, URL removals, disavowing links, managing users, the links report, or the Page indexing report. This server does not pretend otherwise. The Page indexing report will be rebuilt from URL inspections in phase 3.
+
+Limits set by Google: 2,000 URL inspections per property per day, 25,000 rows per performance request, 16 months of history. AI Overviews and AI Mode data starts on 2026-05-18 and has no queries or positions; brand/non-brand data starts on 2026-02-21.
+
+## Roadmap
+
+1. **Core** — properties, performance, URL inspection, sitemaps, guarded writes. *Done.*
+2. **Analysis** — period comparison, striking-distance queries, low-CTR pages, cannibalisation, content decay, AI performance, traffic-drop diagnosis.
+3. **Index Watch** — background inspection of sitemap URLs and a rebuilt Page indexing report with history.
+4. **Site checks** — DNS, redirects, robots.txt, TLS, on-page checks, PageSpeed and Core Web Vitals.
+5. **Memory and playbooks** — per-property notes and SEO playbooks as MCP prompts.
+6. **Remote and packaging** — Streamable HTTP transport, interactive charts, npm and `.mcpb` packages.
+7. **Optional** — keyword, SERP and backlink data through a provider key you supply.
+
+## Development
+
+```bash
+npm install
+npm test          # builds, then runs the suite (no network, no real credentials)
+npm run typecheck
+npm run dev       # run the server from source on stdio
+```
+
+Design and plans live in `docs/superpowers/`.
+
+## License
+
+MIT
